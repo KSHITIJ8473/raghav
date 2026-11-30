@@ -12,6 +12,7 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.nicehttp.NiceResponse
 import com.lagradost.nicehttp.Requests
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -34,7 +35,7 @@ internal object MoviesLinkBdSite {
     private const val TAG = "MoviesLinkBd"
 
     private const val HUB_URL = "https://movielinkbd.com"
-    private const val DEFAULT_DOMAIN = "https://movielinkbd.tv"
+    private const val DEFAULT_DOMAIN = "https://utdyd7.movielinkbd.de"
 
     @Volatile
     private var workingDomain: String? = null
@@ -45,9 +46,10 @@ internal object MoviesLinkBdSite {
     @Volatile
     private var hubCheckedAt = 0L
 
-    // the hub page publishes the current content origin, subdomain mirrors are long gone
+    // the site rotates its content mirror between random subdomains and TLDs,
+    // the hub page always links the live one
     private val mirrorRegex = Regex(
-        """https?://((?:[a-z0-9-]+\.)?movielinkbd\.(?:tv|app|one|info|work|shop|li|net))(?![a-z0-9-])""",
+        """https?://((?:[a-z0-9-]+\.)?movielinkbd\.[a-z]{2,10})(?![a-z0-9-])""",
         RegexOption.IGNORE_CASE
     )
 
@@ -94,7 +96,8 @@ internal object MoviesLinkBdSite {
                         .findAll(body).map { it.groupValues[1] }.toList()
                     if (ips.isNotEmpty()) return ips.map { InetAddress.getByName(it) }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.d(TAG, "doh lookup failed for $hostname")
             }
         }
         return emptyList()
@@ -126,7 +129,7 @@ internal object MoviesLinkBdSite {
             timeout = timeout,
             interceptor = interceptor
         )
-    } catch (_: Exception) {
+    } catch (e: Exception) {
         null
     }
 
@@ -135,7 +138,7 @@ internal object MoviesLinkBdSite {
         referer: String? = null,
         cookies: Map<String, String> = emptyMap(),
         allowRedirects: Boolean = true,
-        timeout: Long = 20L
+        timeout: Long = 12L
     ): NiceResponse? {
         val plain = fetch(url, referer, cookies, allowRedirects, timeout, app)
         if (plain != null && !PlayNet.isCfChallenge(plain) && usable(plain)) return plain
@@ -152,7 +155,7 @@ internal object MoviesLinkBdSite {
         return cfLocks.getOrPut(PlayNet.hostOf(url)) { Mutex() }.withLock {
             val killer = PlayNet.killerFor(url)
             runCatching { killer.savedCookies.remove(URI(url).host) }
-            val solved = fetch(url, referer, cookies, allowRedirects, 60L, bdApp, killer)
+            val solved = fetch(url, referer, cookies, allowRedirects, 45L, bdApp, killer)
             if (solved != null && !PlayNet.isCfChallenge(solved) && usable(solved)) {
                 solved
             } else {
@@ -173,7 +176,7 @@ internal object MoviesLinkBdSite {
             }
             String(raw, Charsets.UTF_8).trim()
                 .takeIf { it.startsWith("/file/") }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             null
         }
     }
@@ -189,39 +192,38 @@ internal object MoviesLinkBdSite {
                 out.append(((raw[i].toInt() and 0xFF) xor key[i % key.length].code).toChar())
             }
             out.toString().trim().takeIf { it.startsWith("/go/") }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             null
         }
     }
 
+    // the hub page publishes the current content origin, subdomain mirrors carry the catalog
     private suspend fun hubDomain(): String? {
         if (System.currentTimeMillis() - hubCheckedAt < 10 * 60_000L) return hubDomain
         hubCheckedAt = System.currentTimeMillis()
-        val res = bdGet(HUB_URL, timeout = 15L) ?: return hubDomain
+        val res = bdGet(HUB_URL, timeout = 12L)
         val text = try {
-            res.text
-        } catch (_: Exception) {
+            res?.text
+        } catch (e: Exception) {
             ""
         }
-        res.close()
+        res?.close()
+        if (text.isNullOrBlank()) return hubDomain
         val hosts = mirrorRegex.findAll(text)
             .map { it.groupValues[1].lowercase() }
             .distinct()
             .toList()
-        val pick = hosts.firstOrNull { it == "movielinkbd.tv" }
-            ?: hosts.firstOrNull { it.endsWith(".movielinkbd.tv") }
-            ?: hosts.firstOrNull()
+        val pick = hosts.firstOrNull { it.count { c -> c == '.' } > 1 }
+            ?: hosts.firstOrNull { it != "movielinkbd.com" }
         hubDomain = pick?.let { "https://$it" }
         return hubDomain
     }
 
-    private suspend fun candidates(): List<String> {
+    private suspend fun directCandidates(): List<String> {
         val list = mutableListOf<String>()
         workingDomain?.let { list.add(it) }
         FirebaseDomainHelper.getDomain("justplay_movielinkbd")?.let { list.add(it) }
         FirebaseDomainHelper.getDomain("movielinkbd")?.let { list.add(it) }
-        hubDomain()?.let { list.add(it) }
-        list.add(DEFAULT_DOMAIN)
         return list.distinct()
     }
 
@@ -233,7 +235,8 @@ internal object MoviesLinkBdSite {
         fun absorb(res: NiceResponse) {
             try {
                 cookies.putAll(res.cookies)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.d(TAG, "cookie absorb failed")
             }
         }
 
@@ -246,15 +249,15 @@ internal object MoviesLinkBdSite {
 
     // null means the domain itself is unreachable, empty means the search had no hits
     private suspend fun searchPosts(domain: String, query: String, session: BdSession): List<BdPost>? {
-        val res = bdGet(
-            "$domain/search?q=${Uri.encode(query)}",
-            cookies = session.with(),
-            timeout = 15L
-        ) ?: return null
+        val url = "$domain/search?q=${Uri.encode(query)}"
+        val res = PlayNet.retry(attempts = 2, gapMs = 800L) {
+            bdGet(url, referer = "$domain/", cookies = session.with(), timeout = 12L)
+        } ?: return null
         session.absorb(res)
         val doc = try {
             res.document
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d(TAG, "search parse failed: ${e.message}")
             null
         } ?: return emptyList()
         return try {
@@ -269,7 +272,8 @@ internal object MoviesLinkBdSite {
                     ?: return@mapNotNull null
                 BdPost(title, PlayNet.absolute(href, domain))
             }.distinctBy { it.url }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d(TAG, "card parse failed: ${e.message}")
             emptyList()
         }
     }
@@ -346,21 +350,25 @@ internal object MoviesLinkBdSite {
         res: PlayLinkData,
         session: BdSession
     ): BdDetail? {
-        val response = bdGet(
-            postUrl,
-            referer = "$domain/",
-            cookies = session.with(),
-            timeout = 20L
-        ) ?: return null
+        val response = PlayNet.retry(attempts = 2, gapMs = 800L) {
+            bdGet(postUrl, referer = "$domain/", cookies = session.with(), timeout = 12L)
+                ?.takeIf { it.isSuccessful }
+        } ?: return null
         session.absorb(response)
-        val doc = response.document
+        val doc = try {
+            response.document
+        } catch (e: Exception) {
+            Log.d(TAG, "detail parse failed: ${e.message}")
+            return null
+        }
         val pageUrl = response.url
         val watchPath = doc.selectFirst("iframe#mlbdHdFrame[src]")?.attr("src")?.trim()
             ?.takeIf { it.startsWith("/p/") }
+            ?: doc.selectFirst("iframe[src^='/p/']")?.attr("src")?.trim()
         val buttons: List<Element> = if (res.season == null) {
             doc.select("a[data-dl][data-ds][data-dr]")
         } else {
-            val episode = res.episode ?: return null
+            val episode = res.episode ?: return BdDetail(pageUrl, emptyList(), watchPath)
             val scoped = episodeButtons(doc, res.season, episode)
             when {
                 scoped.isNotEmpty() -> scoped
@@ -420,7 +428,7 @@ internal object MoviesLinkBdSite {
             referer = referer,
             cookies = session.with("mlbd_gk" to key),
             allowRedirects = false,
-            timeout = 15L
+            timeout = 12L
         ) ?: return null
         session.absorb(res)
         val loc = res.headers["location"]?.trim().orEmpty()
@@ -448,7 +456,9 @@ internal object MoviesLinkBdSite {
                     this.quality = quality ?: Qualities.Unknown.value
                 }
             )
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.d(TAG, "direct link emit failed: ${e.message}")
+        }
     }
 
     private suspend fun emitFsl(
@@ -489,7 +499,7 @@ internal object MoviesLinkBdSite {
             PlayNet.absolute(path, domain),
             referer = referer,
             cookies = session.with(),
-            timeout = 20L
+            timeout = 12L
         ) ?: return
         session.absorb(res)
         val doc = res.document
@@ -525,7 +535,9 @@ internal object MoviesLinkBdSite {
                     )
                 )
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.d(TAG, "hub rows emit failed: ${e.message}")
+        }
     }
 
     private suspend fun emitRow(
@@ -567,23 +579,26 @@ internal object MoviesLinkBdSite {
         callback: (ExtractorLink) -> Unit
     ) {
         val fileUrl = PlayNet.absolute(file.path, domain)
-        val response = bdGet(
-            fileUrl,
-            referer = pageUrl,
-            cookies = session.with(),
-            timeout = 20L
-        ) ?: return
+        val response = bdGet(fileUrl, referer = pageUrl, cookies = session.with(), timeout = 12L)
+            ?: return
         session.absorb(response)
-        val text = response.text
-        val key = keyRegex.find(text)?.groupValues?.get(1) ?: return
-        val rows = fileRows(response.document, key)
+        val text = try {
+            response.text
+        } catch (e: Exception) {
+            response.close()
+            return
+        }
+        val key = keyRegex.find(text)?.groupValues?.get(1)
+        val rows = if (key != null) fileRows(response.document, key) else emptyList()
+        response.close()
+        if (rows.isEmpty()) return
         val quality = PlayNet.getIndexQuality(file.info)
-        val semaphore = Semaphore(4)
+        val semaphore = Semaphore(3)
         coroutineScope {
             rows.forEach { row ->
                 async(Dispatchers.IO) {
                     semaphore.withPermit {
-                        emitRow(domain, row, file.info, quality, fileUrl, key, session, subtitleCallback, callback)
+                        emitRow(domain, row, file.info, quality, fileUrl, key.orEmpty(), session, subtitleCallback, callback)
                     }
                 }
             }
@@ -616,7 +631,8 @@ internal object MoviesLinkBdSite {
                     if (depth == 0) {
                         return try {
                             org.json.JSONObject(text.substring(text.indexOf('{', start), i + 1))
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            Log.d(TAG, "player config parse failed: ${e.message}")
                             null
                         }
                     }
@@ -629,7 +645,7 @@ internal object MoviesLinkBdSite {
 
     private data class HlsVariant(val url: String, val height: Int)
 
-    private fun parseVariants(master: String): List<HlsVariant> {
+    private fun parseVariants(master: String, manifestUrl: String): List<HlsVariant> {
         val out = mutableListOf<HlsVariant>()
         val lines = master.lines()
         var pending: Int? = null
@@ -639,115 +655,137 @@ internal object MoviesLinkBdSite {
                 pending = Regex("""RESOLUTION=\d+x(\d+)""").find(trimmed)
                     ?.groupValues?.get(1)?.toIntOrNull()
             } else if (!trimmed.startsWith("#") && trimmed.isNotEmpty() && pending != null) {
-                out.add(HlsVariant(trimmed, pending))
+                val url = if (trimmed.startsWith("http")) {
+                    trimmed
+                } else {
+                    PlayNet.absolute(trimmed, PlayNet.getBaseUrl(manifestUrl))
+                }
+                out.add(HlsVariant(url, pending))
                 pending = null
             }
         }
         return out
     }
 
+    private suspend fun emitLink(
+        server: String,
+        url: String,
+        type: ExtractorLinkType,
+        quality: Int?,
+        headers: Map<String, String>,
+        callback: (ExtractorLink) -> Unit
+    ) {
+        try {
+            callback(
+                newExtractorLink(
+                    "[${PlayLabels.siteName("movielinkbd")}]",
+                    PlayLabels.buildLabel("movielinkbd", server, ""),
+                    url,
+                    type
+                ) {
+                    this.quality = quality ?: Qualities.Unknown.value
+                    this.headers = headers
+                }
+            )
+        } catch (e: Exception) {
+            Log.d(TAG, "stream link emit failed: ${e.message}")
+        }
+    }
+
     private suspend fun emitWatch(
         domain: String,
         watchPath: String,
         res: PlayLinkData,
+        subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ) {
-        try {
-            val page = try {
-                bdGet(
-                    PlayNet.absolute(watchPath, domain),
-                    referer = "$domain/",
-                    timeout = 15L
-                )?.text
-            } catch (_: Exception) {
+        if (res.season != null && res.episode == null) return
+        val page = PlayNet.retry(attempts = 2, gapMs = 800L) {
+            try {
+                bdGet(PlayNet.absolute(watchPath, domain), referer = "$domain/", timeout = 12L)
+                    ?.text?.takeIf { it.contains("window.__PD2") }
+            } catch (e: Exception) {
                 null
-            } ?: return
-            val config = pd2Json(page) ?: return
-            var master = config.optString("master").takeIf { it.startsWith("http") }
-            var label = "Watch"
-            // the muxed progressive file survives hls worker token expiry, keep it as fallback
-            var mp4Url: String? = null
-            if (res.season != null) {
-                val episode = res.episode ?: return
-                val episodes = config.optJSONArray("episodes") ?: return
-                var found: String? = null
-                for (i in 0 until episodes.length()) {
-                    val ep = episodes.optJSONObject(i) ?: continue
-                    if (ep.optInt("season", -1) != res.season) continue
+            }
+        }
+        val config = if (page != null) pd2Json(page) else null
+        if (config == null) {
+            Log.d(TAG, "watch page unavailable for ${res.title}")
+            return
+        }
+
+        val episodes = config.optJSONArray("episodes")
+        val entry = if (res.episode != null) {
+            // episode entries always report season 0, matching goes by the number range alone
+            (0 until (episodes?.length() ?: 0))
+                .asSequence()
+                .mapNotNull { episodes?.optJSONObject(it) }
+                .firstOrNull { ep ->
                     val from = ep.optInt("number", -1)
                     val to = ep.optInt("num_end", from)
-                    if (episode in from..to) {
-                        found = ep.optString("master").takeIf { it.startsWith("http") }
-                        mp4Url = ep.optString("mp4").takeIf { it.startsWith("http") }
-                        if (found != null) break
-                    }
+                    from in 0..to && res.episode in from..to
                 }
-                master = found
-                label = "Episode $episode Watch"
-            } else {
-                mp4Url = config.optJSONArray("episodes")?.optJSONObject(0)
-                    ?.optString("mp4")?.takeIf { it.startsWith("http") }
-            }
-            if (master == null && mp4Url == null) return
+        } else {
+            episodes?.optJSONObject(0)
+        }
+        if (res.episode != null && entry == null) {
+            Log.d(TAG, "episode ${res.episode} missing for ${res.title}")
+            return
+        }
 
-            val streamHeaders = mapOf("Origin" to domain, "Referer" to "$domain/")
-            var best: Int? = null
-            if (master != null) {
-                val playlist = try {
-                    app.get(master, headers = PlayNet.headers() + streamHeaders, timeout = 15L).text
-                } catch (_: Exception) {
-                    null
-                }
-                if (playlist != null && playlist.trimStart().startsWith("#EXTM3U")) {
-                    val variants = parseVariants(playlist)
-                    best = variants.maxOfOrNull { it.height } ?: Qualities.Unknown.value
-                    val name = PlayLabels.buildLabel("movielinkbd", label, "Multi Audio")
-                    try {
-                        callback(
-                            newExtractorLink(
-                                "[${PlayLabels.siteName("movielinkbd")}]",
-                                name,
-                                master,
-                                ExtractorLinkType.M3U8
-                            ) {
-                                this.quality = best
-                                this.headers = streamHeaders
-                            }
-                        )
-                    } catch (_: Exception) {}
-                    variants.sortedByDescending { it.height }.take(4).forEach { variant ->
-                        try {
-                            callback(
-                                newExtractorLink(
-                                    "[${PlayLabels.siteName("movielinkbd")}]",
-                                    PlayLabels.buildLabel("movielinkbd", "$label ${variant.height}p", ""),
-                                    variant.url,
-                                    ExtractorLinkType.M3U8
-                                ) {
-                                    this.quality = variant.height
-                                    this.headers = streamHeaders
-                                }
-                            )
-                        } catch (_: Exception) {}
-                    }
-                }
+        val master = entry?.optString("master")?.takeIf { it.startsWith("http") }
+            ?: if (res.episode == null) config.optString("master").takeIf { it.startsWith("http") } else null
+        val mp4 = entry?.optString("mp4")?.takeIf { it.startsWith("http") }
+            ?: if (res.episode == null) config.optString("mp4").takeIf { it.startsWith("http") } else null
+        if (master == null && mp4 == null) return
+
+        val label = if (res.episode != null) "Episode ${res.episode} Watch" else "Watch"
+        val streamHeaders = mapOf("Origin" to domain, "Referer" to "$domain/")
+
+        var best: Int? = null
+        if (master != null) {
+            val playlist = try {
+                app.get(master, headers = PlayNet.headers() + streamHeaders, timeout = 15L).text
+            } catch (e: Exception) {
+                null
             }
-            mp4Url?.let { direct ->
+            if (playlist != null && playlist.trimStart().startsWith("#EXTM3U")) {
+                val variants = parseVariants(playlist, master)
+                best = variants.maxOfOrNull { it.height }
+                emitLink("$label Multi Audio", master, ExtractorLinkType.M3U8, best, streamHeaders, callback)
+                variants.sortedByDescending { it.height }.take(4).forEach { variant ->
+                    emitLink("$label ${variant.height}p", variant.url, ExtractorLinkType.M3U8, variant.height, streamHeaders, callback)
+                }
+            } else {
+                emitLink("$label Multi Audio", master, ExtractorLinkType.M3U8, null, streamHeaders, callback)
+            }
+        }
+
+        if (mp4 != null) {
+            val height = best?.let { "${it}p" }.orEmpty()
+            if (PlayNet.alive(mp4, ExtractorLinkType.VIDEO, streamHeaders)) {
+                emitLink("FSL Download $height", mp4, ExtractorLinkType.VIDEO, best, streamHeaders, callback)
+            }
+        }
+
+        val seenSubs = mutableSetOf<String>()
+        val subSources = mutableListOf<org.json.JSONObject>()
+        entry?.let { subSources.add(it) }
+        subSources.add(config)
+        for (source in subSources) {
+            val subs = source.optJSONArray("subs") ?: continue
+            for (i in 0 until subs.length()) {
+                val sub = subs.optJSONObject(i) ?: continue
+                val url = sub.optString("url").takeIf { it.startsWith("http") } ?: continue
+                if (!seenSubs.add(url)) continue
+                val lang = sub.optString("lang").ifBlank { "en" }
                 try {
-                    callback(
-                        newExtractorLink(
-                            "[${PlayLabels.siteName("movielinkbd")}]",
-                            PlayLabels.buildLabel("movielinkbd", "$label MP4", ""),
-                            direct,
-                            ExtractorLinkType.VIDEO
-                        ) {
-                            this.quality = best ?: Qualities.Unknown.value
-                            this.headers = streamHeaders
-                        }
-                    )
-                } catch (_: Exception) {}
+                    subtitleCallback(SubtitleFile(lang, url))
+                } catch (e: Exception) {
+                    Log.d(TAG, "subtitle emit failed: ${e.message}")
+                }
             }
-        } catch (_: Exception) {}
+        }
     }
 
     private suspend fun emitXCloud(
@@ -794,7 +832,8 @@ internal object MoviesLinkBdSite {
                 )
                 try {
                     app.get(url, referer = referer, interceptor = resolver).url
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.d(TAG, "xcloud resolve failed: ${e.message}")
                     null
                 }
             } ?: return
@@ -815,7 +854,27 @@ internal object MoviesLinkBdSite {
                     this.headers = mapOf("Referer" to url)
                 }
             )
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.d(TAG, "xcloud emit failed: ${e.message}")
+        }
+    }
+
+    private suspend fun findDetail(
+        domains: List<String>,
+        res: PlayLinkData,
+        session: BdSession
+    ): Pair<String, BdDetail>? {
+        for (domain in domains) {
+            for (query in PlayNet.searchQueries(res)) {
+                val found = searchPosts(domain, query, session) ?: break
+                if (found.isEmpty()) continue
+                val pick = pickPost(found, res) ?: continue
+                val loaded = loadDetail(domain, pick.url, res, session) ?: continue
+                if (loaded.files.isEmpty() && loaded.watchPath == null) continue
+                return domain to loaded
+            }
+        }
+        return null
     }
 
     suspend fun invoke(
@@ -826,34 +885,30 @@ internal object MoviesLinkBdSite {
         try {
             if (res.title.isNullOrBlank()) return
 
-            var domain: String? = null
-            var detail: BdDetail? = null
             val session = BdSession()
-            outer@ for (candidate in candidates()) {
-                for (query in PlayNet.searchQueries(res)) {
-                    val found = searchPosts(candidate, query, session) ?: break
-                    if (found.isEmpty()) continue
-                    val pick = pickPost(found, res) ?: continue
-                    val loaded = loadDetail(candidate, pick.url, res, session) ?: continue
-                    if (loaded.files.isEmpty()) continue
-                    domain = candidate
-                    detail = loaded
-                    break@outer
-                }
+            var resolved = findDetail(directCandidates(), res, session)
+
+            if (resolved == null) {
+                val fallback = mutableListOf<String>()
+                hubDomain()?.let { fallback.add(it) }
+                fallback.add(DEFAULT_DOMAIN)
+                resolved = findDetail(fallback.distinct(), res, session)
             }
-            if (domain == null || detail == null) {
+
+            val (domain, detail) = resolved ?: run {
                 Log.d(TAG, "no source found for ${res.title}")
                 return
             }
             workingDomain = domain
 
             detail.watchPath?.let { watchPath ->
-                emitWatch(domain, watchPath, res, callback)
+                emitWatch(domain, watchPath, res, subtitleCallback, callback)
             }
 
-            val semaphore = Semaphore(4)
+            if (detail.files.isEmpty()) return
+            val semaphore = Semaphore(3)
             coroutineScope {
-                detail.files.take(8).forEach { file ->
+                detail.files.take(5).forEach { file ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             emitFile(domain, file, detail.pageUrl, session, subtitleCallback, callback)
@@ -861,6 +916,9 @@ internal object MoviesLinkBdSite {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.d(TAG, "invoke failed for ${res.title}: ${e.message}")
+        }
     }
 }

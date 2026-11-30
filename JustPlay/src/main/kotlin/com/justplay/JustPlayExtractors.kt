@@ -19,8 +19,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 
@@ -193,22 +191,11 @@ class PlayHubCloud : ExtractorApi() {
             callback: (ExtractorLink) -> Unit
         ): Boolean {
             if (found.isEmpty()) return false
-            val alive = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                coroutineScope {
-                    val semaphore = Semaphore(6)
-                    found.distinctBy { it.second }.map { (name, url) ->
-                        async(Dispatchers.IO) {
-                            semaphore.withPermit {
-                                if (PlayNet.alive(url, ExtractorLinkType.VIDEO)) name to url else null
-                            }
-                        }
-                    }.mapNotNull { runCatching { it.await() }.getOrNull() }
-                }
-            } ?: emptyList()
-            for ((name, url) in alive) {
+            // emitted without liveness probing so nothing gets dropped waiting on slow hosts
+            for ((name, url) in found.distinctBy { it.second }) {
                 callback(newExtractorLink("Hub-Cloud", name, url, ExtractorLinkType.VIDEO) { this.quality = quality })
             }
-            return alive.isNotEmpty()
+            return true
         }
 
         private suspend fun emitGeneratedServers(

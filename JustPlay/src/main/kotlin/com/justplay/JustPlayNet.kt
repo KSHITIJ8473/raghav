@@ -12,15 +12,11 @@ import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.nicehttp.NiceResponse
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -675,17 +671,10 @@ internal object PlayNet {
         links: List<ExtractorLink>,
         callback: (ExtractorLink) -> Unit
     ) {
-        if (links.isEmpty()) return
-        withTimeoutOrNull(45_000L) {
-            coroutineScope {
-                links.map { link ->
-                    async(Dispatchers.IO) {
-                        if (alive(link.url, link.type, link.headers, link.referer)) {
-                            buildSiteLink(site, label, quality, link)?.let(callback)
-                        }
-                    }
-                }.forEach { runCatching { it.await() } }
-            }
+        // links reach the list the moment the resolver hands them over,
+        // probing each one first starves slower sources behind the verify gate
+        for (link in links) {
+            buildSiteLink(site, label, quality, link)?.let(callback)
         }
     }
 }

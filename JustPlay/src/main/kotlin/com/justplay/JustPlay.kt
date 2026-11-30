@@ -75,8 +75,8 @@ class JustPlay : MainAPI() {
 
         private const val SITE_BUDGET_MS = 90_000L
 
-        private const val FIRST_RELEASE_MS = 6_000L
-        private const val RELEASE_BEAT_MS = 1_500L
+        private const val FIRST_RELEASE_MS = 2_500L
+        private const val RELEASE_BEAT_MS = 1_000L
 
         private fun widenClient() {
             try {

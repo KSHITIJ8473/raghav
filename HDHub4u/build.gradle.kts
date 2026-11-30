@@ -15,5 +15,5 @@ cloudstream {
         "Movie",
         "TvSeries"
     )
-    iconUrl = "https://new17.hdhub4u.cl/cropped-cropped-1-1-1-2-1-192x192.png"
+    iconUrl = "https://hdhub4u.hot/hdhub4ulogo.webp"
 }

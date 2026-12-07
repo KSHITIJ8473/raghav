@@ -229,37 +229,6 @@ object AnimeInWebAuth {
         return envelope.data?.message ?: envelope.message ?: "Registration submitted."
     }
 
-    suspend fun google(idToken: String): Boolean {
-        val envelope = post(
-            "/auth/google",
-            mapOf("id_token" to idToken, "device_name" to DEVICE_NAME)
-        )
-        val data = envelope.data
-        if (envelope.status != 200 || envelope.error || data == null) {
-            throw Exception(envelope.message ?: data?.message ?: "Google login failed.")
-        }
-        if (data.registration_required == true) return false
-        save(sessionFrom(data))
-        return true
-    }
-
-    suspend fun completeGoogle(idToken: String, username: String, pokemon: String) {
-        val envelope = post(
-            "/auth/token",
-            mapOf(
-                "id_token" to idToken,
-                "username" to username.trim(),
-                "pokemon" to pokemon,
-                "device_name" to DEVICE_NAME
-            )
-        )
-        val data = envelope.data
-        if (envelope.status != 200 || envelope.error || data == null) {
-            throw Exception(envelope.message ?: data?.message ?: "Google registration failed.")
-        }
-        save(sessionFrom(data))
-    }
-
     suspend fun refresh(): AnimeInWebSession {
         val current = session() ?: throw AnimeInWebLoginRequired()
         if (!current.valid) {
@@ -350,8 +319,6 @@ object AnimeInWebAuth {
             false
         }
     }
-
-    suspend fun ensureSession(): AnimeInWebSession = validSession()
 
     suspend fun retryAfterAuthFailure(): Map<String, String> {
         val refreshed = refresh()

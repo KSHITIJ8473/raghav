@@ -1674,7 +1674,7 @@ internal object MmVidbolt {
         return root.optJSONObject("stream")
     }
 
-    private fun emitStream(
+    private suspend fun emitStream(
         stream: JSONObject?,
         serverName: String,
         labelPrefix: String,

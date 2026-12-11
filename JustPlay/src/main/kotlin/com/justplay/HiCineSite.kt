@@ -248,7 +248,7 @@ internal object HiCineSite {
         }
     }
 
-    private fun emit(
+    private suspend fun emit(
         url: String,
         server: String,
         head: String?,

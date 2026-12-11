@@ -498,7 +498,7 @@ class HiCine : MainAPI() {
         return true
     }
 
-    private fun emit(
+    private suspend fun emit(
         url: String,
         server: String,
         variant: String,

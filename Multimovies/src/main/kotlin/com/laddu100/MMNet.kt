@@ -12,7 +12,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 private const val TAG = "MM_Net"
 
-// domains migrate, embed origins check the referer
 object MMSite {
     @Volatile var baseUrl: String = "https://m1.multimovies.courses"
     val referer: String get() = "$baseUrl/"
@@ -22,7 +21,6 @@ object MMNet {
     const val UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    // byse binds its captcha to per-session cookies
     private val cookieJar = ConcurrentHashMap<String, MutableMap<String, String>>()
 
     fun urlEncode(s: String): String = URLEncoder.encode(s, "UTF-8")
@@ -120,6 +118,5 @@ object MMNet {
         }
     }
 
-    // pure integer work, keep it off the IO threads
     suspend fun <T> compute(block: () -> T): T = withContext(Dispatchers.Default) { block() }
 }

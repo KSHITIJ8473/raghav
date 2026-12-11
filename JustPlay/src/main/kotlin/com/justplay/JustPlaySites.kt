@@ -600,12 +600,13 @@ internal object TmfSite {
 }
 
 internal object MultimoviesSite {
-    private const val DEFAULT_DOMAIN = "https://m1.multimovies.courses"
+    private const val DEFAULT_DOMAIN = "https://m1.multimovies.bar"
     private const val DOMAIN_CHECK_TTL_MS = 5L * 60 * 1000
 
     private val domainFallbacks = listOf(
-        "https://m1.multimovies.courses",
+        "https://m1.multimovies.bar",
         "https://multimovies.garden",
+        "https://m1.multimovies.courses",
     )
 
     private data class MmCard(
@@ -633,10 +634,9 @@ internal object MultimoviesSite {
             domainFallbacks.filter { it != remoteDomain }.forEach { add(it) }
         }
         for (candidate in candidates) {
-            // the site keeps a cloudflare wall for desktop agents, the mobile
-            // one is what the site's own player sends
             val ok = try {
-                MmNet.get("$candidate/")?.contains("poster-card") == true
+                app.get("$candidate/", headers = PlayNet.headers(), timeout = 8L)
+                    .text.contains("poster-card")
             } catch (_: Exception) {
                 false
             }
@@ -842,6 +842,8 @@ internal object MultimoviesSite {
     ): Boolean {
         val host = MmNet.hostOf(server.url)
         return when {
+            host.contains("hdplay4u.tv") -> false
+
             host.contains("modiplay.xyz") ->
                 MmCineverse.resolve(server.url, server.name, callback)
 
@@ -852,7 +854,7 @@ internal object MultimoviesSite {
                 MmGdMirror.resolveFilesforever(server.url, server.name, callback)
 
             host.contains("vidrift.net") ->
-                MmVidrift.resolve(server.url, server.name, callback)
+                MmVidrift.resolve(server.url, server.name, subtitleCallback, callback)
 
             host.contains("vidout.pages.dev") -> {
                 val tmdb = ids.tmdbId ?: return false
@@ -877,7 +879,7 @@ internal object MultimoviesSite {
 
             host.contains("vidbolt.xyz") -> {
                 val tmdb = ids.tmdbId ?: return false
-                MmVidbolt.resolve(isTv, tmdb, ids.imdbId, title, year, season, episode, server.name, callback)
+                MmVidbolt.resolve(isTv, tmdb, ids.imdbId, title, year, season, episode, server.name, subtitleCallback, callback)
             }
 
             else -> {

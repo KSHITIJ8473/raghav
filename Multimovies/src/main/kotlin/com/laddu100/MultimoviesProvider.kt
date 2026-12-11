@@ -10,6 +10,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
@@ -31,11 +32,10 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "Multimovies"
 
-// one homepage fetch decides the live domain
 private const val DOMAIN_CHECK_TTL_MS = 5L * 60 * 1000
 
 class MultimoviesProvider : MainAPI() {
-    override var mainUrl = "https://m1.multimovies.courses"
+    override var mainUrl = "https://m1.multimovies.bar"
     override var name = "Multimovies"
     override var lang = "en"
     override val hasMainPage = true
@@ -61,60 +61,56 @@ class MultimoviesProvider : MainAPI() {
         "Accept-Language" to "en-US,en;q=0.9",
     )
 
-    // live domain, then firebase, then history; garden last
     private val domainFallbacks = listOf(
-        "https://m1.multimovies.courses",
+        "https://m1.multimovies.bar",
         "https://multimovies.garden",
+        "https://m1.multimovies.courses",
     )
 
-    // hosts the site lived on before, watchlist entries still carry them
     private val legacyHosts = setOf(
         "multimovies.garden", "www.multimovies.garden",
         "multimovies.wtf", "www.multimovies.wtf",
         "multimovies.courses", "www.multimovies.courses",
+        "m1.multimovies.courses",
     )
-
-    private var validatedDomain: String? = null
 
     @Volatile private var domainCheckAt = 0L
 
-    // probe on catalog pages, not just detail
-    private suspend fun refreshDomain(force: Boolean = false) {
-        val now = System.currentTimeMillis()
-        if (!force && now - domainCheckAt < DOMAIN_CHECK_TTL_MS) return
-        domainCheckAt = now
-        try {
-            val remote = FirebaseDomainHelper.getDomain("multimovies")
-                ?.takeIf { it.startsWith("http") }
-                ?.removeSuffix("/")
-            val candidates = buildList {
-                if (remote != null) add(remote)
-                domainFallbacks.filter { it != remote }.forEach { add(it) }
-            }
-            for (candidate in candidates) {
-                val ok = try {
-                    val resp = mmGet("$candidate/", headers = headers)
-                    resp.isSuccessful && resp.text.contains("poster-card")
-                } catch (e: Exception) {
-                    Log.d(TAG, "domain check $candidate: ${e.message}")
-                    false
-                }
-                if (ok) {
-                    validatedDomain = candidate
-                    if (candidate != mainUrl) {
-                        mainUrl = candidate
-                        MMSite.baseUrl = candidate
-                    }
-                    return
-                }
-            }
+    private suspend fun servesCatalog(domain: String): Boolean {
+        return try {
+            val resp = app.get(
+                "$domain/",
+                headers = headers,
+                timeout = 8L,
+            )
+            resp.isSuccessful && resp.text.contains("poster-card")
         } catch (e: Exception) {
-            Log.e(TAG, "refreshDomain: ${e.message}")
-            validatedDomain = null
+            false
         }
     }
 
-    // saved entries replay their path on the live domain
+    private suspend fun refreshDomain() {
+        val now = System.currentTimeMillis()
+        if (now - domainCheckAt < DOMAIN_CHECK_TTL_MS) return
+        domainCheckAt = now
+        val remote = FirebaseDomainHelper.getDomain("multimovies")
+            ?.takeIf { it.startsWith("http") }
+            ?.removeSuffix("/")
+        val candidates = buildList {
+            remote?.let { add(it) }
+            domainFallbacks.filter { it != remote }.forEach { add(it) }
+        }
+        for (candidate in candidates) {
+            if (servesCatalog(candidate)) {
+                if (candidate != mainUrl) {
+                    mainUrl = candidate
+                    MMSite.baseUrl = candidate
+                }
+                return
+            }
+        }
+    }
+
     private fun normalizeUrl(url: String): String = try {
         val uri = URI(url)
         val host = (uri.host ?: "").lowercase()
@@ -135,7 +131,6 @@ class MultimoviesProvider : MainAPI() {
         return try {
             JSONObject(raw.replace("&quot;", "\""))
         } catch (e: Exception) {
-            Log.d(TAG, "card json: ${e.message}")
             null
         }
     }
@@ -204,7 +199,6 @@ class MultimoviesProvider : MainAPI() {
         val root = try {
             JSONObject(extractBracedObject(html, "const watchConfig = "))
         } catch (e: Exception) {
-            Log.e(TAG, "watchConfig: ${e.message}")
             return emptyList()
         }
         val servers = root.optJSONArray("initialServers") ?: return emptyList()
@@ -218,7 +212,6 @@ class MultimoviesProvider : MainAPI() {
         return out
     }
 
-    // the site mixes crlf and lf
     private fun extractBracedObject(html: String, marker: String): String {
         val start = html.indexOf(marker)
         if (start < 0) return ""
@@ -288,12 +281,10 @@ class MultimoviesProvider : MainAPI() {
     }
 
     private fun parseSeasons(doc: Document): List<Int> {
-        // cinejoy class here, read the rendered one
         val select = doc.selectFirst(".cinejoy-season-pill-dropdown select") ?: return emptyList()
         return select.select("option").mapNotNull { it.attr("value").toIntOrNull() }.sorted()
     }
 
-    // past 24 episodes come as ep_range pages
     private fun parseEpisodeRanges(doc: Document): List<Int> {
         val select = doc.selectFirst("select.episode-range-select") ?: return emptyList()
         return select.select("option")
@@ -469,7 +460,6 @@ class MultimoviesProvider : MainAPI() {
                 if (seenSubs.add(sub.url)) subtitleCallback(sub)
             }
 
-            // the sources are independent services, fetch them side by side
             val jobs = coroutineScope {
                 servers.map { server ->
                     async(Dispatchers.IO) {
@@ -503,6 +493,8 @@ class MultimoviesProvider : MainAPI() {
     ): Boolean {
         val host = MMNet.hostOf(server.url)
         return when {
+            host.contains("hdplay4u.tv") -> false
+
             host.contains("modiplay.xyz") ->
                 MMCineverse.resolve(server.url, server.name, callback)
 
@@ -513,7 +505,7 @@ class MultimoviesProvider : MainAPI() {
                 MMIqsmart.resolveFilesforever(server.url, server.name, callback)
 
             host.contains("vidrift.net") ->
-                MMVidrift.resolve(server.url, server.name, callback)
+                MMVidrift.resolve(server.url, server.name, subtitleCallback, callback)
 
             host.contains("vidout.pages.dev") -> {
                 val tmdb = ids.tmdbId ?: return false
@@ -538,21 +530,19 @@ class MultimoviesProvider : MainAPI() {
 
             host.contains("vidbolt.xyz") -> {
                 val tmdb = ids.tmdbId ?: return false
-                MMVidbolt.resolve(isTv, tmdb, ids.imdbId, title, year, season, episode, server.name, callback)
+                MMVidbolt.resolve(isTv, tmdb, ids.imdbId, title, year, season, episode, server.name, subtitleCallback, callback)
             }
 
             else -> {
-                val html = MMNet.get(server.url, referer = MMSite.referer)
-                if (html != null) {
-                    val urls = Regex("https?://[^\"'\\s\\\\]+\\.m3u8[^\"'\\s\\\\]*")
-                        .findAll(html)
-                        .map { MMNet.deEsc(it.groupValues.first()) }
-                        .toSet()
-                    for (u in urls) {
-                        callback(newExtractorLink(server.name, server.name, u, type = ExtractorLinkType.M3U8))
-                    }
-                    urls.isNotEmpty()
-                } else false
+                val html = MMNet.get(server.url, referer = MMSite.referer) ?: return false
+                val urls = Regex("https?://[^\"'\\s\\\\]+\\.m3u8[^\"'\\s\\\\]*")
+                    .findAll(html)
+                    .map { MMNet.deEsc(it.groupValues.first()) }
+                    .toSet()
+                for (u in urls) {
+                    callback(newExtractorLink(server.name, server.name, u, type = ExtractorLinkType.M3U8))
+                }
+                urls.isNotEmpty()
             }
         }
     }

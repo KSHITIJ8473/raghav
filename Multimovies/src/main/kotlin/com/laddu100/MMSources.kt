@@ -2,32 +2,25 @@ package com.laddu100
 
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
-// vidout wraps a github index of direct hls links
 object MMVidout {
 
     private const val TAG = "MM_Vidout"
 
     private const val RAW = "https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main"
 
-    // links expire without notice, list only what answers
-    private suspend fun addLink(url: String, label: String, callback: (ExtractorLink) -> Unit): Boolean {
-        val alive = try {
-            MMNet.get(url, referer = "https://vidout.pages.dev/") != null
-        } catch (e: Exception) {
-            false
-        }
-        if (!alive) return false
+    private fun addLink(url: String, label: String, callback: (ExtractorLink) -> Unit) {
         callback(
             newExtractorLink(label, label, url, type = ExtractorLinkType.M3U8) {
                 this.headers = mapOf("Referer" to "https://vidout.pages.dev/")
             }
         )
-        return true
     }
 
     suspend fun resolve(
@@ -44,7 +37,8 @@ object MMVidout {
             val url = MMNet.get("$RAW/hls/movie/$tmdbId", referer = "https://vidout.pages.dev/")
                 ?.trim()
             if (!url.isNullOrBlank() && url.startsWith("http")) {
-                added = addLink(url, "$labelPrefix Vidout", callback) || added
+                addLink(url, "$labelPrefix Vidout", callback)
+                added = true
             }
             val subsBody = MMNet.get("$RAW/sub/movie/$tmdbId/subtitles.json", referer = "https://vidout.pages.dev/")
             if (!subsBody.isNullOrBlank()) {
@@ -59,7 +53,6 @@ object MMVidout {
                         }
                     }
                 } catch (e: Exception) {
-                    // subtitle metadata is optional
                     Log.d(TAG, "subs: ${e.message}")
                 }
             }
@@ -76,7 +69,8 @@ object MMVidout {
                     val key = episode?.toString()
                     val url = key?.let { map.optString(it) }
                     if (!url.isNullOrBlank() && url.startsWith("http")) {
-                        added = addLink(url, "$labelPrefix Vidout", callback) || added
+                        addLink(url, "$labelPrefix Vidout", callback)
+                        added = true
                     }
                 }
             }
@@ -85,7 +79,6 @@ object MMVidout {
     }
 }
 
-// plain embed, best effort m3u8 grep
 object MMVidsync {
     suspend fun resolve(
         url: String,
@@ -104,11 +97,20 @@ object MMVidsync {
     }
 }
 
-// vidrift carries sources inline, orion needs the embed referer
 object MMVidrift {
 
     private const val TAG = "MM_Vidrift"
     private const val ORIGIN = "https://embed.vidrift.net"
+
+    private fun embedHeaders(referer: String): Map<String, String> = mapOf(
+        "User-Agent" to MMNet.UA,
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language" to "en-US,en;q=0.9",
+        "Referer" to referer,
+        "Sec-Fetch-Dest" to "iframe",
+        "Sec-Fetch-Mode" to "navigate",
+        "Sec-Fetch-Site" to "cross-site",
+    )
 
     private fun extractJsonObject(html: String, marker: String): String? {
         val start = html.indexOf(marker)
@@ -137,35 +139,32 @@ object MMVidrift {
         return null
     }
 
-    private fun qualityOf(rungs: org.json.JSONArray?): String = try {
-        val heights = (0 until (rungs?.length() ?: 0))
-            .mapNotNull { rungs?.optJSONObject(it)?.optInt("height", 0) }
-            .filter { it > 0 }
-        if (heights.isNotEmpty()) "${heights.max()}p" else "HD"
-    } catch (e: Exception) {
-        "HD"
+    private suspend fun addSubs(
+        arr: org.json.JSONArray?,
+        subtitleCallback: (SubtitleFile) -> Unit
+    ) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val sub = arr.optJSONObject(i) ?: continue
+            val url = sub.optString("url")
+            if (!url.startsWith("http")) continue
+            val lang = sub.optString("lang").ifBlank { "en" }
+            subtitleCallback(SubtitleFile(lang, url))
+        }
     }
 
     suspend fun resolve(
         embedUrl: String,
         labelPrefix: String,
+        subtitleCallback: (SubtitleFile) -> Unit = {},
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        // origin behind a cloudflare wall
-        val resp = try {
-            mmGet(
-                embedUrl,
-                headers = mapOf(
-                    "User-Agent" to MMNet.UA,
-                    "Referer" to MMSite.referer,
-                    "Accept-Language" to "en-US,en;q=0.9",
-                ),
-            )
+        val html = try {
+            app.get(embedUrl, headers = embedHeaders(MMSite.referer), timeout = 20_000L).text
         } catch (e: Exception) {
             Log.d(TAG, "embed: ${e.message}")
-            null
+            return false
         }
-        val html = if (resp != null && resp.isSuccessful) resp.text else return false
         val raw = extractJsonObject(html, "embedMeta") ?: return false
         val meta = try {
             JSONObject(raw)
@@ -175,6 +174,7 @@ object MMVidrift {
         }
 
         var added = false
+        val streamHeaders = mapOf("Referer" to "$ORIGIN/")
         val streams = meta.optJSONArray("orionStreams")
         if (streams != null) {
             for (i in 0 until streams.length()) {
@@ -184,41 +184,66 @@ object MMVidrift {
                 if (url.startsWith("/")) url = "$ORIGIN$url"
                 if (!url.startsWith("http")) continue
                 val name = s.optString("name").ifBlank { "Orion" }
+                val quality = s.optString("quality").ifBlank { "HD" }
                 callback(
                     newExtractorLink(
                         "$labelPrefix Vidrift",
-                        "$labelPrefix Vidrift ${qualityOf(s.optJSONArray("rungs"))} $name",
+                        "$labelPrefix Vidrift $name $quality",
                         url,
-                        type = ExtractorLinkType.M3U8,
+                        type = ExtractorLinkType.VIDEO,
                     ) {
-                        this.headers = mapOf("Referer" to "$ORIGIN/")
+                        this.headers = streamHeaders
                     }
                 )
                 added = true
+                if (s.optString("subtitleListUrl").startsWith("/")) {
+                    val subs = MMNet.get("$ORIGIN${s.optString("subtitleListUrl")}", referer = "$ORIGIN/")
+                    if (!subs.isNullOrBlank()) {
+                        try {
+                            addSubs(JSONObject(subs).optJSONArray("tracks"), subtitleCallback)
+                        } catch (e: Exception) {
+                            Log.d(TAG, "orion subs: ${e.message}")
+                        }
+                    }
+                }
             }
         }
-        // extra single stream slots the page fills for some titles
+        for (key in listOf("bigbangUrl", "bigbangFallback")) {
+            val url = meta.optString(key)
+            if (!url.startsWith("http")) continue
+            val tag = if (key == "bigbangUrl") "BigBang 1" else "BigBang 2"
+            callback(
+                newExtractorLink(
+                    "$labelPrefix Vidrift",
+                    "$labelPrefix Vidrift $tag",
+                    url,
+                    type = ExtractorLinkType.M3U8,
+                ) {
+                    this.headers = streamHeaders
+                }
+            )
+            added = true
+        }
+        addSubs(meta.optJSONArray("bigbangSubtitles"), subtitleCallback)
         for (key in listOf("evionUrl", "vexonUrl", "selfhostUrl")) {
             val url = meta.optString(key)
-            if (url.startsWith("http")) {
-                callback(
-                    newExtractorLink(
-                        "$labelPrefix Vidrift",
-                        "$labelPrefix Vidrift ${key.removeSuffix("Url").replaceFirstChar { it.uppercase() }}",
-                        url,
-                        type = ExtractorLinkType.M3U8,
-                    ) {
-                        this.headers = mapOf("Referer" to "$ORIGIN/")
-                    }
-                )
-                added = true
-            }
+            if (!url.startsWith("http")) continue
+            callback(
+                newExtractorLink(
+                    "$labelPrefix Vidrift",
+                    "$labelPrefix Vidrift ${key.removeSuffix("Url").replaceFirstChar { it.uppercase() }}",
+                    url,
+                    type = ExtractorLinkType.M3U8,
+                ) {
+                    this.headers = streamHeaders
+                }
+            )
+            added = true
         }
         return added
     }
 }
 
-// bingr fans a request out over its own fleet of named scrapers
 object MMBingr {
 
     private const val TAG = "MM_Bingr"
@@ -294,7 +319,6 @@ object MMBingr {
             val url = sub.optString("url")
             if (url.isBlank()) continue
             val lang = sub.optString("lang").ifBlank { sub.optString("label").ifBlank { "en" } }
-            val label = sub.optString("label").ifBlank { lang }
             subtitleCallback(SubtitleFile(lang, url))
         }
     }
@@ -340,14 +364,13 @@ object MMBingr {
     }
 }
 
-// one singularity endpoint per media type
 object MMFilmu {
 
     private const val TAG = "MM_Filmu"
 
     private const val HOST = "https://embed.filmu.in"
 
-    private suspend fun addSource(
+    private fun addSource(
         url: String,
         quality: String,
         label: String,
@@ -363,7 +386,7 @@ object MMFilmu {
         )
     }
 
-    private suspend fun addSubtitles(
+    private fun addSubtitles(
         root: JSONObject,
         subtitleCallback: (SubtitleFile) -> Unit,
     ) {
@@ -442,49 +465,80 @@ object MMFilmu {
     }
 }
 
-// vidbolt mixes a movy mirror with its own scraper fleet
 object MMVidbolt {
 
     private const val TAG = "MM_Vidbolt"
 
     private const val HOST = "https://vidbolt.xyz"
-    private const val MOVY_KEY = "0f461eaa465bb2a7acd037425217f2f209ef540a3171e1ac"
-    private const val CURX_KEY = "streamrip_secret_2026"
-    private const val SCRAPER = "https://scraper.vidbolt.xyz"
 
-    private suspend fun fetchJson(url: String): JSONObject? {
-        val body = MMNet.get(url, referer = "https://vidbolt.xyz/") ?: return null
-        return try {
+    private val servers = listOf(
+        "orion", "callisto", "luna", "quantum", "vega",
+        "dracula", "stray", "titan", "atlas", "lyra",
+    )
+
+    private fun apiHeaders(): Map<String, String> = mapOf(
+        "User-Agent" to MMNet.UA,
+        "Accept" to "application/json, text/plain, */*",
+        "Referer" to "$HOST/",
+        "Sec-Fetch-Dest" to "empty",
+        "Sec-Fetch-Mode" to "cors",
+        "Sec-Fetch-Site" to "same-origin",
+    )
+
+    private suspend fun fetchStream(path: String): JSONObject? {
+        val body = try {
+            app.get("$HOST/api/resolve?$path", headers = apiHeaders(), timeout = 15_000L).text
+        } catch (e: Exception) {
+            Log.d(TAG, "resolve: ${e.message}")
+            return null
+        }
+        val root = try {
             JSONObject(body)
         } catch (e: Exception) {
-            Log.d(TAG, "json: ${e.message}")
             null
-        }
+        } ?: return null
+        return root.optJSONObject("stream")
     }
 
-    private suspend fun addSources(
-        root: JSONObject,
-        label: String,
+    private fun emitStream(
+        stream: JSONObject?,
+        serverName: String,
+        labelPrefix: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        val sources = root.optJSONArray("sources") ?: return false
+        if (stream == null) return false
+        val sources = stream.optJSONArray("sources") ?: return false
         var any = false
         for (i in 0 until sources.length()) {
             val src = sources.optJSONObject(i) ?: continue
             val url = src.optString("url")
-            if (url.isBlank() || !url.startsWith("http")) continue
+            if (!url.startsWith("http")) continue
             val quality = src.optString("quality").ifBlank { "HD" }
-            val language = src.optString("language").ifBlank { "" }
+            val language = src.optString("language")
             val langTag = if (language.isNotBlank() && language.lowercase() != "original") " $language" else ""
+            val type = if (src.optString("kind") == "mp4") ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8
             callback(
                 newExtractorLink(
-                    label,
-                    "$label $quality$langTag",
+                    "$labelPrefix Vidbolt",
+                    "$labelPrefix Vidbolt $serverName $quality$langTag",
                     url,
-                    type = ExtractorLinkType.M3U8,
-                )
+                    type = type,
+                ) {
+                    this.quality = quality.removeSuffix("p").toIntOrNull() ?: 0
+                }
             )
             any = true
+        }
+        val subs = stream.optJSONArray("subtitles")
+        if (subs != null) {
+            for (i in 0 until subs.length()) {
+                val sub = subs.optJSONObject(i) ?: continue
+                val url = sub.optString("url")
+                if (!url.startsWith("http")) continue
+                val lang = sub.optString("lang").ifBlank { sub.optString("label").ifBlank { "en" } }
+                subtitleCallback(SubtitleFile(lang, url))
+            }
         }
         return any
     }
@@ -498,83 +552,34 @@ object MMVidbolt {
         season: Int?,
         episode: Int?,
         labelPrefix: String,
+        subtitleCallback: (SubtitleFile) -> Unit = {},
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        var any = false
-
-        // everything resolves through one json endpoint
-        val resolveUrl = if (isTv) {
-            if (season == null || episode == null) null
-            else "$HOST/api/resolve?type=tv&id=$tmdbId&season=$season&episode=$episode"
+        if (isTv && (season == null || episode == null)) return false
+        val idPath = if (isTv) {
+            "type=tv&id=$tmdbId&season=$season&episode=$episode"
         } else {
-            "$HOST/api/resolve?type=movie&id=$tmdbId"
+            "type=movie&id=$tmdbId"
         }
-        if (resolveUrl != null) {
-            val root = fetchJson(resolveUrl)
-            val sources = root?.optJSONObject("stream")?.optJSONArray("sources")
-            if (sources != null) {
-                for (i in 0 until sources.length()) {
-                    val src = sources.optJSONObject(i) ?: continue
-                    val url = src.optString("url")
-                    if (url.isBlank() || !url.startsWith("http")) continue
-                    val quality = src.optString("quality").ifBlank { "HD" }
-                    callback(
-                        newExtractorLink(
-                            "$labelPrefix Vidbolt",
-                            "$labelPrefix Vidbolt $quality",
-                            url,
-                            type = ExtractorLinkType.M3U8,
-                        )
-                    )
-                    any = true
-                }
+
+        var any = false
+        val default = fetchStream(idPath)
+        any = emitStream(default, default?.optString("server").orEmpty().replaceFirstChar { it.uppercase() }, labelPrefix, subtitleCallback, callback) || any
+
+        val covered = mutableSetOf(default?.optString("server").orEmpty())
+        var misses = 0
+        for (server in servers) {
+            if (server in covered) continue
+            if (misses >= 2) break
+            val stream = fetchStream("$idPath&only=$server")
+            if (!emitStream(stream, server.replaceFirstChar { it.uppercase() }, labelPrefix, subtitleCallback, callback)) {
+                misses++
+            } else {
+                misses = 0
+                any = true
             }
+            delay(400L)
         }
-
-        if (!any && !isTv) {
-            val movy = fetchJson(
-                "https://api.movy.lol/api/source/$tmdbId?api_key=$MOVY_KEY&apikey=$MOVY_KEY",
-            )
-            if (movy != null && addSources(movy, "$labelPrefix Orion", callback)) any = true
-        } else if (!any && season != null && episode != null) {
-            val curx = fetchJson(
-                "https://img.animecurx.tech/api/tv/$tmdbId/$season/$episode?api_key=$CURX_KEY&apikey=$CURX_KEY",
-            )
-            if (curx != null && addSources(curx, "$labelPrefix Orion", callback)) any = true
-        }
-
-        val idForScraper = imdbId ?: "tmdb$tmdbId"
-        val type = if (isTv) "tv" else "movie"
-
-        val quasarParams = buildString {
-            append("tmdbId=$tmdbId")
-            if (isTv && season != null) append("&season=$season")
-            if (isTv && episode != null) append("&episode=$episode")
-        }
-        val quasar = fetchJson("$SCRAPER/scrape/Quasar/$type/$idForScraper?$quasarParams")
-        if (quasar != null && addSources(quasar, "$labelPrefix Quasar", callback)) any = true
-
-        val saffronParams = buildString {
-            append("tmdbId=$tmdbId")
-            if (imdbId != null) append("&imdbId=$imdbId")
-            append("&title=${MMNet.urlEncode(title)}")
-            if (!year.isNullOrBlank()) append("&year=$year")
-            if (isTv && season != null) append("&season=$season")
-            if (isTv && episode != null) append("&episode=$episode")
-        }
-        val saffron = fetchJson("$SCRAPER/scrape/Saffron/$type/$idForScraper?$saffronParams")
-        if (saffron != null && addSources(saffron, "$labelPrefix Saffron", callback)) any = true
-
-        val callistoParams = buildString {
-            append("title=${MMNet.urlEncode(title)}")
-            append("&tmdbId=$tmdbId")
-            if (!year.isNullOrBlank()) append("&year=$year")
-            if (isTv && season != null) append("&season=$season")
-            if (isTv && episode != null) append("&episode=$episode")
-        }
-        val callisto = fetchJson("$SCRAPER/scrape/Callisto/$type/$idForScraper?$callistoParams")
-        if (callisto != null && addSources(callisto, "$labelPrefix Callisto", callback)) any = true
-
         return any
     }
 }

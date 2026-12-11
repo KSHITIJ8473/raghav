@@ -7,7 +7,6 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.json.JSONObject
 import java.net.URI
 
-// same film on several hosts, one file id each
 object MMIqsmart {
 
     private const val TAG = "MM_Iqsmart"
@@ -121,6 +120,8 @@ object MMIqsmart {
 
             host == "bysetayico.com" -> MMFilemoonBridge.resolveByse(label, mirror.code, callback)
 
+            host == "vidara.to" -> MMVidara.resolve(pageUrl, label, callback)
+
             MMXvidStyle.isXvidStyle(host) -> MMXvidStyle.resolve(pageUrl, label, callback)
 
             else -> MMXvidStyle.resolveGeneric(pageUrl, label, callback)
@@ -147,7 +148,6 @@ object MMIqsmart {
                 try {
                     any = dispatchMirror(mirror, "$labelPrefix $fileLabel", callback) || any
                 } catch (e: Exception) {
-                    // single dead mirror is expected, keep the rest
                     Log.e(TAG, "mirror ${mirror.friendlyName}: ${e.message}")
                 }
             }
@@ -155,7 +155,6 @@ object MMIqsmart {
         return any
     }
 
-    // filesforever links are iqsmart ids in disguise
     suspend fun resolveFilesforever(
         embedUrl: String,
         labelPrefix: String,
@@ -182,7 +181,6 @@ object MMIqsmart {
             try {
                 any = dispatchMirror(mirror, "$labelPrefix $sid", callback) || any
             } catch (e: Exception) {
-                // keep going on a single dead mirror
                 Log.e(TAG, "mirror ${mirror.friendlyName}: ${e.message}")
             }
         }
@@ -190,7 +188,6 @@ object MMIqsmart {
     }
 }
 
-// packed jw setup
 object MMXvidStyle {
 
     private const val TAG = "MM_XvidStyle"
@@ -201,6 +198,7 @@ object MMXvidStyle {
         "vibuxer.com",
         "n1mwq.org",
         "minochinos.com",
+        "multimoviesshg.com",
     )
 
     fun isXvidStyle(host: String): Boolean = host in knownHosts
@@ -216,7 +214,6 @@ object MMXvidStyle {
         for (m in Regex("https?://[^\"'\\s\\\\]+\\.m3u8[^\"'\\s\\\\]*").findAll(unpacked)) {
             absolute.add(MMNet.deEsc(m.groupValues.first()))
         }
-        // cdn copies outlive the stream tokens, list them first
         return (absolute + relative).filter { it.startsWith("http") }
     }
 
@@ -245,7 +242,6 @@ object MMXvidStyle {
         return links.isNotEmpty()
     }
 
-    // unknown hosts still get a plain m3u8 sweep of the raw page
     suspend fun resolveGeneric(
         pageUrl: String,
         label: String,

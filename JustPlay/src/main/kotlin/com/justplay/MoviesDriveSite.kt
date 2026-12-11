@@ -129,7 +129,7 @@ internal object MoviesDriveSite {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ) {
-        val semaphore = Semaphore(4)
+        val semaphore = Semaphore(8)
         coroutineScope {
             doc.select("h5 > a[href]").forEach { a ->
                 val label = cleanLabel(a)
@@ -217,7 +217,7 @@ internal object MoviesDriveSite {
             if (res.season == null) {
                 emitMovie(chosen.url, doc, subtitleCallback, callback)
             } else {
-                val semaphore = Semaphore(4)
+                val semaphore = Semaphore(8)
                 coroutineScope {
                     seasonHeadings(doc, res.season).forEach { head ->
                         val a = head.nextElementSibling()?.selectFirst("a[href]") ?: return@forEach

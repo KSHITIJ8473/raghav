@@ -8,13 +8,11 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.json.JSONObject
 import org.jsoup.Jsoup
 
-// newer entries carry their own url, older ones use the hub proxy
 object MMCineverse {
 
     private const val TAG = "MM_Cineverse"
     private const val HUB = "https://rozgarlelo.modiplay.xyz"
 
-    // shared api v1 player, static cipher
     private val apiV1Hosts = mapOf(
         "multimovies.rpmhub.site" to "RPM Share",
         "multimovies.embedseek.xyz" to "Seek Streaming",
@@ -60,7 +58,6 @@ object MMCineverse {
             referer = "https://$host/",
         ) ?: return false
         val video = decryptApiV1(videoHex) ?: return false
-        // video payload carries the release name
         val title = video.optString("title")
 
         var added = false
@@ -142,10 +139,26 @@ object MMCineverse {
             return false
         }
 
-        return resolveProxyHtml(resp.text, "$labelPrefix $displayName", callback)
+        val html = resp.text
+        val frame = Regex("<iframe[^>]+src=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+        if (frame != null) {
+            val frameUrl = MMNet.deEsc(frame)
+            val frameHost = MMNet.hostOf(frameUrl)
+            return when {
+                frameHost.contains("vidrift.net") ->
+                    MMVidrift.resolve(frameUrl, "$labelPrefix $displayName", {}, callback)
+                frameHost == "bysetayico.com" ->
+                    MMFilemoonBridge.resolveByse("$labelPrefix ${displayName}", frameUrl.substringAfterLast("/"), callback)
+                frameHost == "vidara.to" ->
+                    MMVidara.resolve(frameUrl, "$labelPrefix $displayName", callback)
+                MMXvidStyle.isXvidStyle(frameHost) ->
+                    MMXvidStyle.resolve(frameUrl, "$labelPrefix $displayName", callback)
+                else -> MMXvidStyle.resolveGeneric(frameUrl, "$labelPrefix $displayName", callback)
+            }
+        }
+        return resolveProxyHtml(html, "$labelPrefix $displayName", callback)
     }
 
-    // relay hands a var src playlist or proxies the page
     private suspend fun resolveProxyHtml(html: String, label: String, callback: (ExtractorLink) -> Unit): Boolean {
         val src = Regex("var\\s+src=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
         if (src != null) {
@@ -190,15 +203,13 @@ object MMCineverse {
         val html = MMNet.get(embedUrl, referer = MMSite.referer) ?: return false
         val doc = Jsoup.parse(html)
 
-        // switchServer(url, platform, displayName, fileCode, title, element)
         val servers = doc.select(".srv-item").mapNotNull { el ->
-            val onclick = el.attr("onclick")
-            val m = Regex("switchServer\\('([^']*)','([^']*)','([^']*)','([^']*)'").find(onclick)
-                ?: return@mapNotNull null
-            SubServer(MMNet.deEsc(m.groupValues[1]), m.groupValues[2], m.groupValues[3], m.groupValues[4])
+            val platform = el.attr("data-platform").trim()
+            val code = el.attr("data-code").trim()
+            if (platform.isBlank() || code.isBlank()) return@mapNotNull null
+            SubServer(MMNet.deEsc(el.attr("data-url").trim()), platform, el.attr("data-pname").trim(), code)
         }.distinctBy { it.platform }
 
-        // default frame mirrors the first entry
         val defaultFrame = doc.selectFirst("#playerFrame")?.attr("src")
         val ordered = if (defaultFrame != null) {
             val defaultPlatform = Regex("[?&]p=([^&]+)").find(defaultFrame)?.groupValues?.get(1)
@@ -210,14 +221,12 @@ object MMCineverse {
             try {
                 any = resolveMirror(server, labelPrefix, callback) || any
             } catch (e: Exception) {
-                // a dead mirror must not take the rest down
                 Log.e(TAG, "server ${server.platform}: ${e.message}")
             }
         }
         return any
     }
 
-    // full urls go to the owning resolver
     private suspend fun resolveMirror(
         server: SubServer,
         labelPrefix: String,
@@ -233,6 +242,9 @@ object MMCineverse {
             if (host == "bysetayico.com") {
                 return MMFilemoonBridge.resolveByse("$labelPrefix Filemoon", server.code, callback)
             }
+            if (host == "vidara.to") {
+                return MMVidara.resolve(server.url, "$labelPrefix ${server.name}", callback)
+            }
             if (MMXvidStyle.isXvidStyle(host) &&
                 MMXvidStyle.resolve(server.url, "$labelPrefix ${server.name}", callback)
             ) {
@@ -243,15 +255,24 @@ object MMCineverse {
             }
         } else if (server.url.startsWith("/")) {
             val page = MMNet.get(MMNet.abs(HUB, server.url), referer = "$HUB/")
-            if (page != null && resolveProxyHtml(page, "$labelPrefix ${server.name}", callback)) {
-                return true
+            if (page != null) {
+                val frame = Regex("<iframe[^>]+src=\"([^\"]+)\"").find(page)?.groupValues?.get(1)
+                if (frame != null) {
+                    val frameUrl = MMNet.deEsc(frame)
+                    val frameHost = MMNet.hostOf(frameUrl)
+                    if (frameHost.contains("vidrift.net")) {
+                        return MMVidrift.resolve(frameUrl, "$labelPrefix ${server.name}", {}, callback)
+                    }
+                }
+                if (resolveProxyHtml(page, "$labelPrefix ${server.name}", callback)) {
+                    return true
+                }
             }
         }
         return resolveProxyPage(server.platform, server.code, server.name, labelPrefix, callback)
     }
 }
 
-// bysetayico links go through the shared player domain
 object MMFilemoonBridge {
 
     private const val TAG = "MM_Filemoon"
@@ -273,5 +294,37 @@ object MMFilemoonBridge {
         }
         if (frameUrl.isBlank()) return false
         return MMFilemoon.resolve(frameUrl, code, label, "bysetayico.com", callback)
+    }
+}
+
+object MMVidara {
+
+    suspend fun resolve(
+        embedUrl: String,
+        label: String,
+        callback: (ExtractorLink) -> Unit,
+    ): Boolean {
+        val code = embedUrl.substringAfterLast("/", "").substringBefore("?")
+        if (code.isBlank()) return false
+        val body = MMNet.postJson(
+            "https://vidara.to/api/stream",
+            JSONObject()
+                .put("filecode", code)
+                .put("device", "desktop")
+                .put("codecs", org.json.JSONArray().put("h264").put("h265").put("av1"))
+                .toString(),
+            referer = embedUrl,
+        )?.let { (status, text) ->
+            if (status == 200) text else null
+        } ?: return false
+        val root = try {
+            JSONObject(body)
+        } catch (e: Exception) {
+            null
+        } ?: return false
+        val url = root.optString("streaming_url")
+        if (!url.startsWith("http")) return false
+        callback(newExtractorLink(label, label, url, type = ExtractorLinkType.M3U8))
+        return true
     }
 }

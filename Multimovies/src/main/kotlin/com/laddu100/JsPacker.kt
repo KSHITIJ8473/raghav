@@ -1,6 +1,5 @@
 package com.laddu100
 
-// Dean Edwards js packer - eval(function(p,a,c,k,e,d))
 object JsPacker {
     private const val CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
@@ -20,7 +19,6 @@ object JsPacker {
         for (i in c - 1 downTo 0) {
             if (i < k.size && k[i].isNotEmpty()) {
                 val pattern = Regex("\\b${Regex.escape(baseN(i, a))}\\b")
-                // lambda form keeps $ and backslashes in the key literal
                 payload = pattern.replace(payload) { _ -> k[i] }
             }
         }

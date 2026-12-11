@@ -8,7 +8,6 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
-// byse hosts: challenge, ecdsa, pow, sealed payload
 object MMFilemoon {
 
     private data class Fingerprint(
@@ -20,7 +19,6 @@ object MMFilemoon {
 
     private data class PlaybackSource(val url: String, val label: String, val height: Int)
 
-    // one cold session per host, pow is costly
     private val sessionCache = HashMap<String, Fingerprint>()
     private val sessionMutex = Mutex()
 
@@ -151,7 +149,6 @@ object MMFilemoon {
         return out
     }
 
-    // code is the file id
     suspend fun resolve(
         embedFrameUrl: String,
         code: String,

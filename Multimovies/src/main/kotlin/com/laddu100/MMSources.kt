@@ -15,7 +15,7 @@ object MMVidout {
 
     private const val RAW = "https://raw.githubusercontent.com/Watchout2025/api/refs/heads/main"
 
-    private fun addLink(url: String, label: String, callback: (ExtractorLink) -> Unit) {
+    private suspend fun addLink(url: String, label: String, callback: (ExtractorLink) -> Unit) {
         callback(
             newExtractorLink(label, label, url, type = ExtractorLinkType.M3U8) {
                 this.headers = mapOf("Referer" to "https://vidout.pages.dev/")
@@ -370,7 +370,7 @@ object MMFilmu {
 
     private const val HOST = "https://embed.filmu.in"
 
-    private fun addSource(
+    private suspend fun addSource(
         url: String,
         quality: String,
         label: String,
@@ -500,7 +500,7 @@ object MMVidbolt {
         return root.optJSONObject("stream")
     }
 
-    private fun emitStream(
+    private suspend fun emitStream(
         stream: JSONObject?,
         serverName: String,
         labelPrefix: String,

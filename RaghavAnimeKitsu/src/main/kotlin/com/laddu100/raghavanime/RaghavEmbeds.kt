@@ -1,6 +1,7 @@
 package com.laddu100.raghavanime
 
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -121,7 +122,13 @@ object RaghavEmbeds {
             ?.filter { it.format.lowercase() in setOf("ass", "ssa", "srt", "vtt") && !it.language.contains("Forced", ignoreCase = true) }
             ?.sortedByDescending { it.isDefault }
             ?.take(12)
-            ?.forEach { subtitleCallback.invoke(SubtitleFile(it.url, it.language)) }
+            ?.forEach {
+                subtitleCallback.invoke(
+                    newSubtitleFile(it.language, it.url) {
+                        headers = FlixCloud.HEADERS
+                    }
+                )
+            }
         return true
     }
 

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -82,7 +83,13 @@ class RaghavReAnime : MainAPI() {
                 ?.filter { it.format.lowercase() in setOf("ass", "ssa", "srt", "vtt") && !it.language.contains("Forced", ignoreCase = true) }
                 ?.sortedByDescending { it.isDefault }
                 ?.take(12)
-                ?.forEach { subtitleCallback.invoke(SubtitleFile(it.url, it.language)) }
+                ?.forEach {
+                    subtitleCallback.invoke(
+                        newSubtitleFile(it.language, it.url) {
+                            headers = FlixCloud.HEADERS
+                        }
+                    )
+                }
         }
         if (hardsubId != null) {
             FlixProxy.register(hardsubId, 3, "native")?.let { url ->

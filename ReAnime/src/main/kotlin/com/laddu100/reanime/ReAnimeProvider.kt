@@ -12,6 +12,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.ShowStatus
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.addDate
 import com.lagradost.cloudstream3.addDubStatus
@@ -259,7 +260,13 @@ class ReAnimeProvider : MainAPI() {
                 ?.filter { it.format.lowercase() in setOf("ass", "ssa", "srt", "vtt") && !it.language.contains("Forced", ignoreCase = true) }
                 ?.sortedByDescending { it.isDefault }
                 ?.take(12)
-                ?.forEach { subtitleCallback.invoke(SubtitleFile(it.url, it.language)) }
+                ?.forEach {
+                    subtitleCallback.invoke(
+                        newSubtitleFile(it.language, it.url) {
+                            headers = FlixCloud.HEADERS
+                        }
+                    )
+                }
         }
         if (hardsubId != null) {
             FlixProxy.register(hardsubId, 3, "native")?.let { url ->

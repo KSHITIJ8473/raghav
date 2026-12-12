@@ -9,8 +9,7 @@ import java.net.URLEncoder
 
 object ReAnimeApi {
 
-    private const val DEFAULT_URL = "https://reanime.to"
-    const val FLIX_EMBED_BASE = "https://flixcloud.cc"
+    private val FALLBACKS = listOf("https://reanime.wtf", "https://reanime.cz", "https://reanime.bz")
 
     private val mapper = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
@@ -18,10 +17,10 @@ object ReAnimeApi {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     @Volatile
-    private var mainUrl = DEFAULT_URL
+    private var mainUrl = FALLBACKS[0]
 
     suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("reanime")?.let { mainUrl = it }
+        FirebaseDomainHelper.getDomain("reanime")?.takeIf { it.startsWith("http") }?.let { mainUrl = it.removeSuffix("/") }
     }
 
     fun url(): String = mainUrl
@@ -43,26 +42,32 @@ object ReAnimeApi {
             null
         }
 
-    private suspend fun getJson(
-        url: String,
-        headers: Map<String, String> = BROWSER_HEADERS
-    ): String? = try {
-        val resp = app.get(url, headers = headers)
-        if (resp.isSuccessful) resp.text else null
-    } catch (_: Exception) {
-        null
+    private suspend fun getJson(path: String, headers: Map<String, String> = BROWSER_HEADERS): String? {
+        val bases = (listOf(mainUrl) + FALLBACKS).distinct()
+        for (base in bases) {
+            val response = try {
+                app.get("$base$path", headers = headers, timeout = 12000L)
+            } catch (_: Exception) {
+                continue
+            }
+            if (response.isSuccessful) {
+                if (base != mainUrl) mainUrl = base
+                return response.text
+            }
+        }
+        return null
     }
 
     suspend fun search(query: String, page: Int, limit: Int = 40): List<SearchItem> {
         val offset = (page - 1) * limit
-        val body = getJson("$mainUrl/api/v1/search?q=${urlEncode(query)}&limit=$limit&offset=$offset")
+        val body = getJson("/api/v1/search?q=${urlEncode(query)}&limit=$limit&offset=$offset")
             ?: return emptyList()
         return parse<SearchEnvelope>(body)?.results ?: emptyList()
     }
 
     suspend fun searchSorted(sort: String, page: Int, limit: Int = 40): List<SearchItem> {
         val offset = (page - 1) * limit
-        val body = getJson("$mainUrl/api/v1/search?limit=$limit&offset=$offset&sort=$sort")
+        val body = getJson("/api/v1/search?limit=$limit&offset=$offset&sort=$sort")
             ?: return emptyList()
         return parse<SearchEnvelope>(body)?.results ?: emptyList()
     }
@@ -76,7 +81,7 @@ object ReAnimeApi {
             if (page <= 1) null else homeCursors["$section-$page"]
         }
         val sep = if (cursor == null) "?" else "&cursor=${urlEncode(cursor)}"
-        val body = getJson("$mainUrl/api/v1/home/$section?limit=$limit$sep")
+        val body = getJson("/api/v1/home/$section?limit=$limit$sep")
             ?: return Pair(emptyList<SearchItem>(), false)
         val env = parse<HomeEnvelope>(body) ?: return Pair(emptyList<SearchItem>(), false)
         val items = env.data ?: emptyList()
@@ -89,12 +94,12 @@ object ReAnimeApi {
     }
 
     suspend fun animeDetail(slug: String): AnimeDetail? {
-        val body = getJson("$mainUrl/api/v1/anime/${urlEncode(slug)}") ?: return null
+        val body = getJson("/api/v1/anime/${urlEncode(slug)}") ?: return null
         return parse<AnimeDetail>(body)
     }
 
     suspend fun episodes(slug: String): List<EpisodeEntry> {
-        val body = getJson("$mainUrl/api/v1/anime/${urlEncode(slug)}/episodes?limit=2000")
+        val body = getJson("/api/v1/anime/${urlEncode(slug)}/episodes?limit=2000")
             ?: return emptyList()
         return parse<EpisodesEnvelope>(body)?.data ?: emptyList()
     }
@@ -105,14 +110,12 @@ object ReAnimeApi {
         season: Int?,
         episode: Int
     ): List<FlixServer> {
-        val url = when {
-            anilistId != null && anilistId > 0 ->
-                "$mainUrl/api/flix/$anilistId/$episode"
-            tmdbId != null && tmdbId > 0 ->
-                "$mainUrl/api/flix/0/$episode?tmdb=$tmdbId&season=${season ?: 1}"
+        val path = when {
+            anilistId != null && anilistId > 0 -> "/api/flix/$anilistId/$episode"
+            tmdbId != null && tmdbId > 0 -> "/api/flix/0/$episode?tmdb=$tmdbId&season=${season ?: 1}"
             else -> return emptyList()
         }
-        val body = getJson(url, BROWSER_HEADERS + mapOf("Referer" to "$mainUrl/watch/"))
+        val body = getJson(path, BROWSER_HEADERS + mapOf("Referer" to "$mainUrl/watch/"))
             ?: return emptyList()
         val res = parse<FlixResponse>(body) ?: return emptyList()
         if (res.success != true) return emptyList()

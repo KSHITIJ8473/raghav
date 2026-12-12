@@ -26,13 +26,10 @@ import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.atomic.AtomicBoolean
 import com.raghav.donation.DonationManager
 
 class ReAnimeProvider : MainAPI() {
@@ -205,6 +202,9 @@ class ReAnimeProvider : MainAPI() {
             .replace(Regex("<[^>]+>"), "")
             .trim()
 
+    private val embedIdPattern = Regex("""/e/([a-z0-9]+)""", RegexOption.IGNORE_CASE)
+    private val variantPattern = Regex("""[?&]v=(\d+)""")
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -221,30 +221,54 @@ class ReAnimeProvider : MainAPI() {
         val servers = ReAnimeApi.flixServers(ref.anilistId, ref.tmdbId, ref.season, ref.ep)
         if (servers.isEmpty()) return false
 
-        // Every server of an episode (HD-1/HD-2, sub/dub) points at the same flixcloud file:
-        // one MKV with both the Japanese and English audio and all subtitles inside
-        val embeds = servers.mapNotNull { s ->
-            s.dataLink?.takeIf { it.startsWith("http") && FlixDownload.embedId(it) != null }
-        }.distinctBy { FlixDownload.embedId(it) }
+        val byVariant = servers.mapNotNull { server ->
+            val link = server.dataLink?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            val id = embedIdPattern.find(link)?.groupValues?.get(1) ?: return@mapNotNull null
+            val variant = variantPattern.find(link)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+            Triple(id, variant, server)
+        }.groupBy { it.second }
 
-        val any = AtomicBoolean(false)
+        val hasDub = servers.any { it.dataType == "dub" }
+        val softsubVariant = listOf(2, 1).firstOrNull { byVariant[it]?.isNotEmpty() == true }
+            ?: byVariant.keys.filter { it != 3 }.minOrNull()
+        val softsubId = softsubVariant?.let { byVariant[it]?.first()?.first }
+        val hardsubId = byVariant[3]?.firstOrNull()?.takeIf { it.third.hardsub != false }?.first
 
-        coroutineScope {
-            embeds.map { embedUrl ->
-                async {
-                    val file = FlixDownload.resolve(embedUrl) ?: return@async
-                    any.set(true)
-                    val label = "Re:ANIME - Sub & Dub" + (file.size?.let { " ($it)" } ?: "")
+        var any = false
+        if (softsubId != null && softsubVariant != null) {
+            val page = FlixCloud.embed(softsubId, softsubVariant)
+            val quality = page?.quality
+            FlixProxy.register(softsubId, softsubVariant, "native")?.let { url ->
+                any = true
+                callback.invoke(
+                    newExtractorLink(name, "Re:ANIME - Sub", url, type = ExtractorLinkType.M3U8) {
+                        quality?.let { this.quality = it }
+                    }
+                )
+            }
+            if (hasDub) {
+                FlixProxy.register(softsubId, softsubVariant, "english")?.let { url ->
                     callback.invoke(
-                        newExtractorLink(label, label, file.url, type = ExtractorLinkType.VIDEO) {
-                            file.quality?.let { this.quality = it }
-                            this.headers = file.headers
+                        newExtractorLink(name, "Re:ANIME - Dub", url, type = ExtractorLinkType.M3U8) {
+                            quality?.let { this.quality = it }
                         }
                     )
                 }
             }
-        }.forEach { it.join() }
-
-        return any.get()
+            page?.subtitles
+                ?.filter { it.format.lowercase() in setOf("ass", "ssa", "srt", "vtt") && !it.language.contains("Forced", ignoreCase = true) }
+                ?.sortedByDescending { it.isDefault }
+                ?.take(12)
+                ?.forEach { subtitleCallback.invoke(SubtitleFile(it.url, it.language)) }
+        }
+        if (hardsubId != null) {
+            FlixProxy.register(hardsubId, 3, "native")?.let { url ->
+                any = true
+                callback.invoke(
+                    newExtractorLink(name, "Re:ANIME Hardsub", url, type = ExtractorLinkType.M3U8)
+                )
+            }
+        }
+        return any
     }
 }

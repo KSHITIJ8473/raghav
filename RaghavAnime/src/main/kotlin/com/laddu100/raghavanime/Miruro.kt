@@ -25,8 +25,13 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.Score
+import com.lagradost.api.Log
 import android.content.Context
 import com.raghav.donation.DonationManager
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.ConcurrentHashMap
 
 class Miruro : MainAPI() {
 
@@ -211,10 +216,12 @@ class Miruro : MainAPI() {
                     }
                 }
             }
-        } catch (e: Exception) { e.message }
+        } catch (e: Exception) {
+            Log.d("Miruro", "episode metadata failed: ${e.javaClass.simpleName}")
+        }
 
         val clearLogo = try {
-            val meta = parseAnimeData(app.get("https://api.ani.zip/mappings?anilist_id=$anilistId").text)
+            val meta = parseAnimeData(app.get("https://api.ani.zip/mappings?anilist_id=$anilistId", timeout = 10L).text)
             TmdbArtwork.clearLogo(meta?.mappings?.themoviedb_id, media.format == "MOVIE")
         } catch (_: Exception) { null }
 
@@ -247,36 +254,35 @@ class Miruro : MainAPI() {
         val anilistId = parts[1].toIntOrNull()
         val providerEntries = parts.drop(2)
 
-        var foundAnySources = false
-        val seenUrls = mutableSetOf<String>()
-
-        for (entry in providerEntries) {
-
-            val colonParts = entry.split(":")
-            if (colonParts.size < 3) {
-
-                if (colonParts.size == 2) {
-                    val provider = colonParts[0]
-                    val episodeId = colonParts[1]
-                    val category = dubOrSub
-                    processProvider(provider, episodeId, category, anilistId, seenUrls, subtitleCallback, callback)?.let {
-                        foundAnySources = true
-                    }
-                }
-                continue
-            }
-            val provider = colonParts[0]
-
-            val category = colonParts.last()
-            val episodeId = colonParts.drop(1).dropLast(1).joinToString(":")
-
-            if (provider.isEmpty() || episodeId.isEmpty() || category.isEmpty()) continue
-
-            processProvider(provider, episodeId, category, anilistId, seenUrls, subtitleCallback, callback)?.let {
-                foundAnySources = true
-            }
+        val seenUrls = ConcurrentHashMap.newKeySet<String>()
+        val results = coroutineScope {
+            providerEntries.map { entry ->
+                async { processEntry(entry, dubOrSub, anilistId, seenUrls, subtitleCallback, callback) }
+            }.awaitAll()
         }
-        return foundAnySources
+        return results.any { it }
+    }
+
+    private suspend fun processEntry(
+        entry: String,
+        dubOrSub: String,
+        anilistId: Int?,
+        seenUrls: MutableSet<String>,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val colonParts = entry.split(":")
+        if (colonParts.size == 2) {
+            return processProvider(colonParts[0], colonParts[1], dubOrSub, anilistId, seenUrls, subtitleCallback, callback) == true
+        }
+        if (colonParts.size < 3) return false
+
+        val provider = colonParts[0]
+        val category = colonParts.last()
+        val episodeId = colonParts.drop(1).dropLast(1).joinToString(":")
+        if (provider.isEmpty() || episodeId.isEmpty() || category.isEmpty()) return false
+
+        return processProvider(provider, episodeId, category, anilistId, seenUrls, subtitleCallback, callback) == true
     }
 
     private suspend fun processProvider(
@@ -381,7 +387,9 @@ class Miruro : MainAPI() {
                             }
                         }
                     }
-                } catch (e: Exception) { e.message }
+                } catch (e: Exception) {
+                    Log.d("Miruro", "embed $displayName failed: ${e.javaClass.simpleName}")
+                }
             }
 
             sourcesData.subtitles?.forEach { sub ->

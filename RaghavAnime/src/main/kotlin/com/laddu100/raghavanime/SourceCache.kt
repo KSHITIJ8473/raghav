@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 object SourceCache {
 
     private const val FOUND_TTL = 15 * 60 * 1000L
-    private const val MISSING_TTL = 5 * 60 * 1000L
+    private const val MISSING_TTL = 75_000L
     private const val MAX_ENTRIES = 400
 
     class Match(val episodes: Map<Int, String>, val hasEpisode: Boolean)
@@ -41,6 +41,8 @@ object SourceCache {
                 cached.episodes[episode]?.let { return it }
                 if (cached.episodes.isEmpty() || episode in cached.absent) return null
             }
+            // resolvers throw on timeouts and unreachable sites, so a null here
+            // means every alias search answered and the title is truly absent
             val match = resolve() ?: run {
                 store(k, Entry(emptyMap(), mutableSetOf(), System.currentTimeMillis()))
                 return null
@@ -62,10 +64,17 @@ object SourceCache {
     ) {
         val k = key(provider, anime, isDub)
         val lock = locks.computeIfAbsent(k) { Mutex() }
-        lock.withLock {
+        // a live loadLinks pass must never queue behind a prefetch
+        if (!lock.tryLock()) return
+        try {
             val cached = cache[k]
             if (cached != null && cached.fresh()) return
-            store(k, Entry(resolve() ?: emptyMap(), mutableSetOf(), System.currentTimeMillis()))
+            // an empty outcome is not stored: only a real load can tell a miss
+            // from a transient failure
+            val episodes = resolve() ?: return
+            store(k, Entry(episodes, mutableSetOf(), System.currentTimeMillis()))
+        } finally {
+            lock.unlock()
         }
     }
 

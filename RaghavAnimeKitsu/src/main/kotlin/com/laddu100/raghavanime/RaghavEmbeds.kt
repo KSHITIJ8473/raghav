@@ -109,8 +109,7 @@ object RaghavEmbeds {
     ): Boolean {
         val id = flixEmbedId.find(embedUrl)?.groupValues?.get(1) ?: return false
         val variant = flixVariant.find(embedUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-        val waitMs = if (variant == 3) 30000L else 12000L
-        val file = FlixDownload.resolve(id, variant, waitMs) ?: return false
+        val file = FlixDownload.resolve(id, variant) ?: return false
         val name = if (variant == 3) "$label (Hardsub)" else label
         callback.invoke(
             newExtractorLink(sourceTag, name + (file.size?.let { " ($it)" } ?: ""), file.url, type = ExtractorLinkType.VIDEO) {

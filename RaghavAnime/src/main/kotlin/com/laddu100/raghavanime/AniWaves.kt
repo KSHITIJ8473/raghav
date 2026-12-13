@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
+import com.lagradost.api.Log
 import com.raghav.donation.DonationManager
 
 class AniWaves : MainAPI() {
@@ -59,7 +60,7 @@ class AniWaves : MainAPI() {
         mainUrl = FirebaseDomainHelper.getDomain("aniwaves") ?: mainUrl
         val category = request.data
         val url = "$mainUrl/home"
-        val doc = app.get(url).document
+        val doc = app.get(url, timeout = 15L).document
 
         val home = mutableListOf<SearchResponse>()
 
@@ -92,7 +93,7 @@ class AniWaves : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         mainUrl = FirebaseDomainHelper.getDomain("aniwaves") ?: mainUrl
         val url = "$mainUrl/filter?keyword=$query"
-        val doc = app.get(url).document
+        val doc = app.get(url, timeout = 15L).document
         val results = mutableListOf<SearchResponse>()
 
         val items = doc.select(".ani.items .item, .items .item")
@@ -130,7 +131,7 @@ class AniWaves : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse? {
         mainUrl = FirebaseDomainHelper.getDomain("aniwaves") ?: mainUrl
-        val doc = app.get(url).document
+        val doc = app.get(url, timeout = 15L).document
 
         val title = doc.selectFirst("h1.title")?.text() ?: return null
         val jpTitle = doc.selectFirst("h1.title")?.attr("data-jp")
@@ -167,7 +168,8 @@ class AniWaves : MainAPI() {
             headers = mapOf(
                 "X-Requested-With" to "XMLHttpRequest",
                 "Referer" to url
-            )
+            ),
+            timeout = 10L
         ).parsed<AjaxResponse>()
 
         val episodes = mutableListOf<Episode>()
@@ -235,7 +237,8 @@ class AniWaves : MainAPI() {
             headers = mapOf(
                 "X-Requested-With" to "XMLHttpRequest",
                 "Referer" to watchUrl
-            )
+            ),
+            timeout = 10L
         ).parsed<AjaxResponse>()
 
         if (serverResponse.status?.toString() != "200" || serverResponse.result.isNullOrEmpty()) return@coroutineScope false
@@ -283,7 +286,8 @@ class AniWaves : MainAPI() {
                         headers = mapOf(
                             "X-Requested-With" to "XMLHttpRequest",
                             "Referer" to watchUrl
-                        )
+                        ),
+                        timeout = 10L
                     ).parsed<SourceResponse>()
 
                     if (sourceResponse.status?.toString() != "200") return@async
@@ -328,6 +332,7 @@ class AniWaves : MainAPI() {
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                    Log.d("AniWaves", "server $displayName failed: ${e.javaClass.simpleName}")
                 }
             }
         }

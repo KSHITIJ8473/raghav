@@ -41,7 +41,7 @@ class RaghavAnikoto : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         DonationManager.checkAndShow()
         mainUrl = FirebaseDomainHelper.getDomain("anikoto") ?: mainUrl
-        val doc = app.get("${request.data}?page=$page", headers = browserHeaders).document
+        val doc = app.get("${request.data}?page=$page", headers = browserHeaders, timeout = 15L).document
         val items = doc.select("div.ani.items > div.item").mapNotNull { it.toSearchResult() }
         return newHomePageResponse(request.name, items)
     }
@@ -49,14 +49,14 @@ class RaghavAnikoto : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         mainUrl = FirebaseDomainHelper.getDomain("anikoto") ?: mainUrl
         val encodedQuery = URLEncoder.encode(query, "UTF-8")
-        val doc = app.get("$mainUrl/filter?keyword=$encodedQuery", headers = browserHeaders).document
+        val doc = app.get("$mainUrl/filter?keyword=$encodedQuery", headers = browserHeaders, timeout = 15L).document
         return doc.select("div.ani.items > div.item").mapNotNull { it.toSearchResult() }
     }
 
     override suspend fun load(url: String): LoadResponse? {
         mainUrl = FirebaseDomainHelper.getDomain("anikoto") ?: mainUrl
         val response = try {
-            app.get(url, headers = browserHeaders)
+            app.get(url, headers = browserHeaders, timeout = 15L)
         } catch (e: Exception) {
             return null
         }
@@ -83,7 +83,7 @@ class RaghavAnikoto : MainAPI() {
             try {
                 val json = app.get(
                     "$mainUrl/ajax/episode/list/$animeId",
-                    referer = url, headers = ajaxHeaders(url)
+                    referer = url, headers = ajaxHeaders(url), timeout = 10L
                 ).text
                 val html = jsonResultString(json)
                 Jsoup.parse(html).select("a[data-ids]").forEach { el ->
@@ -159,7 +159,7 @@ class RaghavAnikoto : MainAPI() {
         }
 
         return try {
-            val doc = app.get(cleanData, headers = browserHeaders).document
+            val doc = app.get(cleanData, headers = browserHeaders, timeout = 15L).document
             val animeId = doc.selectFirst("#watch-main")?.attr("data-id")
                 ?: doc.selectFirst("[data-id]")?.attr("data-id")
                 ?: Regex("""data-id=["'](\d+)["']""").find(doc.html())?.groupValues?.get(1)
@@ -171,7 +171,7 @@ class RaghavAnikoto : MainAPI() {
 
             val json = app.get(
                 "$mainUrl/ajax/episode/list/$animeId",
-                referer = data, headers = ajaxHeaders(data)
+                referer = data, headers = ajaxHeaders(data), timeout = 10L
             ).text
             val html = jsonResultString(json)
             if (html.isBlank()) {
@@ -202,7 +202,7 @@ class RaghavAnikoto : MainAPI() {
         val encodedIds = URLEncoder.encode(serverIds, "UTF-8")
         val serverListJson = try {
             app.get("$mainUrl/ajax/server/list?servers=$encodedIds",
-                referer = referer, headers = ajaxHeaders(referer)).text
+                referer = referer, headers = ajaxHeaders(referer), timeout = 10L).text
         } catch (e: Exception) {
             return false
         }
@@ -239,7 +239,7 @@ class RaghavAnikoto : MainAPI() {
             try {
                 val encodedLinkId = URLEncoder.encode(linkId, "UTF-8")
                 val serverJson = app.get("$mainUrl/ajax/server?get=$encodedLinkId",
-                    referer = referer, headers = ajaxHeaders(referer)).text
+                    referer = referer, headers = ajaxHeaders(referer), timeout = 10L).text
                 var embedUrl = jsonResultUrl(serverJson)
                 if (embedUrl.isNullOrBlank()) continue
 

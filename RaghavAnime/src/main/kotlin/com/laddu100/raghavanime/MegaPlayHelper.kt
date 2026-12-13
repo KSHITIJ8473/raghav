@@ -92,7 +92,7 @@ object MegaPlayHelper {
         )
 
         val pageHtml = try {
-            app.get(embedUrl, headers = pageHeaders).text
+            app.get(embedUrl, headers = pageHeaders, timeout = 15L).text
         } catch (e: Exception) {
             return null
         }

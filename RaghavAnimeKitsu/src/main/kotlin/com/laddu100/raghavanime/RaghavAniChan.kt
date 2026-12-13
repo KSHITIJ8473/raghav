@@ -30,7 +30,9 @@ class RaghavAniChan : MainAPI() {
     suspend fun warm() {
         RaghavAniChanWeb.refreshDomain()
         mainUrl = RaghavAniChanWeb.url()
-        try { RaghavAniChanWeb.warmPage() } catch (_: Exception) {}
+        try { RaghavAniChanWeb.warmPage() } catch (e: Exception) {
+            Log.d("RaghavAniChan", "warmup failed: ${e.javaClass.simpleName}")
+        }
     }
 
     suspend fun loadLinksByAnilistId(
@@ -363,7 +365,7 @@ internal object RaghavAniChanKiwi {
             ?: return null
         val redirector = base.trimEnd('/') + "/" + paheUrl.trimEnd('/').substringAfterLast('/')
         return try {
-            app.get(redirector, headers = pageHeaders, allowRedirects = false)
+            app.get(redirector, headers = pageHeaders, allowRedirects = false, timeout = 10L)
                 .headers["location"]?.takeIf { it.startsWith("http") }
         } catch (e: Exception) {
             null
@@ -416,18 +418,21 @@ internal object RaghavAniChanKiwi {
 
     // kwik answers the token POST with a 302 to the file only after a few tries
     private suspend fun postForFile(action: String, token: String, pageUrl: String): Pair<String, String>? {
-        repeat(10) {
+        repeat(3) {
             try {
                 val res = app.post(
                     action,
                     headers = pageHeaders + ("Referer" to pageUrl),
                     data = mapOf("_token" to token),
-                    allowRedirects = false
+                    allowRedirects = false,
+                    timeout = 10L
                 )
                 if (res.code == 302) {
                     res.headers["location"]?.takeIf { it.startsWith("http") }?.let { return it to pageUrl }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.d("RaghavAniChan", "kwik token post failed: ${e.javaClass.simpleName}")
+            }
         }
         return null
     }

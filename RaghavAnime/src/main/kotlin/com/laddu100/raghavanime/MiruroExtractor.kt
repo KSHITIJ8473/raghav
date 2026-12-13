@@ -2,6 +2,7 @@ package com.laddu100.raghavanime
 
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -41,17 +42,20 @@ open class MiruroMegaPlay(private val sourceName: String = "MegaPlay") : Extract
                 additionalUrls = listOf(Regex("""\.m3u8""")),
                 script = """document.querySelector('.jw-icon-display')?.click();""",
                 useOkhttp = false,
-                timeout = 30_000L
+                timeout = 15_000L
             )
             val headers = mapOf(
                 "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
                 "Referer" to "$mainUrl/"
             )
-            val m3u8 = RaghavPerf.withWebView { app.get(url, referer = mainUrl, interceptor = resolver).url }
+            val m3u8 = RaghavPerf.withWebView {
+                app.get(url, referer = mainUrl, interceptor = resolver, timeout = 20L).url
+            }
             if (m3u8.contains(".m3u8")) {
                 generateM3u8(name, m3u8, mainUrl, headers = headers).forEach(callback)
             }
         }.onFailure { error ->
+            Log.d("Miruro", "$sourceName resolve failed: ${error.javaClass.simpleName}")
         }
     }
 }
@@ -73,9 +77,11 @@ class MiruroWebView(private val sourceName: String, private val baseUrl: String)
                 additionalUrls = listOf(Regex("""(?i)\.(m3u8|mp4)(?:\?|$)""")),
                 script = """document.querySelector('button,[role="button"],.jw-icon-display,.vds-play-button')?.click();""",
                 useOkhttp = false,
-                timeout = 30_000L
+                timeout = 15_000L
             )
-            val resolved = RaghavPerf.withWebView { app.get(url, referer = referer ?: mainUrl, interceptor = resolver).url }
+            val resolved = RaghavPerf.withWebView {
+                app.get(url, referer = referer ?: mainUrl, interceptor = resolver, timeout = 20L).url
+            }
             val headers = mapOf("Referer" to url)
             when {
                 resolved.contains(".m3u8", ignoreCase = true) -> {
@@ -96,6 +102,7 @@ class MiruroWebView(private val sourceName: String, private val baseUrl: String)
                 }
             }
         }.onFailure { error ->
+            Log.d("Miruro", "$sourceName resolve failed: ${error.javaClass.simpleName}")
         }
     }
 }

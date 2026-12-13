@@ -2,6 +2,7 @@ package com.laddu100.raghavanime
 
 import android.app.ActivityManager
 import android.content.Context
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.CommonActivity
@@ -13,9 +14,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 object RaghavPerf {
+
+    private const val TAG = "RaghavPerf"
 
     enum class DeviceProfile {
         LOW_END, MID_RANGE, HIGH_END
@@ -60,7 +65,7 @@ object RaghavPerf {
         return if (saved in 6..40) saved else null
     }
     fun sourceConcurrency(): Int = userConcurrency() ?: when (profile()) {
-        DeviceProfile.LOW_END -> 6
+        DeviceProfile.LOW_END -> 10
         DeviceProfile.MID_RANGE -> 10
         DeviceProfile.HIGH_END -> 16
     }
@@ -101,14 +106,16 @@ object RaghavPerf {
                             task()
                         } catch (c: CancellationException) {
                             throw c
-                        } catch (_: Throwable) {}
+                        } catch (e: Throwable) {
+                            Log.d(TAG, "source task failed: ${e.javaClass.simpleName}")
+                        }
                     }
                 }
             }.awaitAll()
         }
     }
     private val webViewGate by lazy {
-        Semaphore(if (profile() == DeviceProfile.LOW_END) 1 else 2)
+        Semaphore(2)
     }
 
     suspend fun <T> withWebView(block: suspend () -> T): T {
@@ -123,8 +130,10 @@ object RaghavPerf {
 
 object RaghavSourceStats {
 
+    private const val TAG = "RaghavSourceStats"
     private const val PREFS = "raghavanime_perf"
     private const val KEY_PREFIX = "source_stats_"
+    private const val PERSIST_DEBOUNCE_MS = 5_000L
 
     private class Stat {
         var success = 0
@@ -137,6 +146,15 @@ object RaghavSourceStats {
 
     @Volatile
     private var loaded = false
+
+    // writes are coalesced onto one background thread so a burst of
+    // completions does not rewrite the prefs file for every single source
+    private val persistExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "raghavanime-stats").apply { isDaemon = true }
+    }
+
+    @Volatile
+    private var persistPending = false
 
     private fun prefs() = CommonActivity.activity?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -164,10 +182,30 @@ object RaghavSourceStats {
     private fun persist() {
         val p = prefs() ?: return
         val editor = p.edit()
-        for ((name, s) in stats) {
-            editor.putString(KEY_PREFIX + name, "${s.success},${s.fail},${s.totalMs}")
+        synchronized(lock) {
+            for ((name, s) in stats) {
+                editor.putString(KEY_PREFIX + name, "${s.success},${s.fail},${s.totalMs}")
+            }
         }
         editor.apply()
+    }
+
+    private fun schedulePersist() {
+        if (persistPending) return
+        persistPending = true
+        try {
+            persistExecutor.schedule({
+                persistPending = false
+                try {
+                    persist()
+                } catch (e: Exception) {
+                    Log.e(TAG, "stats persist failed: ${e.javaClass.simpleName}")
+                }
+            }, PERSIST_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            persistPending = false
+            Log.e(TAG, "stats persist scheduling failed: ${e.javaClass.simpleName}")
+        }
     }
 
     fun record(source: String, success: Boolean, durationMs: Long) {
@@ -177,11 +215,14 @@ object RaghavSourceStats {
             if (success) {
                 s.success++
                 s.totalMs += durationMs
+                // one good run clears old failures so a source is never
+                // parked at the back of the queue forever
+                s.fail = 0
             } else {
                 s.fail++
             }
         }
-        persist()
+        schedulePersist()
     }
 
     fun priority(source: String): Double {
@@ -191,6 +232,8 @@ object RaghavSourceStats {
         if (runs <= 0) return 0.0
         val successRate = s.success.toDouble() / runs
         val avgSec = if (s.success > 0) s.totalMs / s.success / 1000.0 else 0.0
-        return successRate * 100.0 - avgSec
+        // a slow but working source loses at most a fixed slice of score,
+        // keeping it ahead of sources that outright fail
+        return successRate * 100.0 - avgSec.coerceAtMost(10.0)
     }
 }

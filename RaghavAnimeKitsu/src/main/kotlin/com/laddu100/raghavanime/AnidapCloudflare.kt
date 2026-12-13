@@ -34,6 +34,7 @@ import com.lagradost.cloudstream3.app
 import com.lagradost.nicehttp.NiceResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -402,7 +403,7 @@ private suspend fun showCFBypassDialogAndWait(url: String = CF_TRIGGER_URL): Boo
 suspend fun cfAppGetAnidap(
     url: String,
     headers: Map<String, String> = emptyMap(),
-    timeout: Long = 30L
+    timeout: Long = 15L
 ): NiceResponse {
     val targetHost = try {
         val uri = Uri.parse(url)
@@ -442,11 +443,7 @@ suspend fun cfAppGetAnidap(
         return h
     }
 
-    var response = try {
-        app.get(url, headers = buildCfHeaders(), timeout = timeout)
-    } catch (e: Exception) {
-        throw e
-    }
+    var response = app.get(url, headers = buildCfHeaders(), timeout = timeout)
 
     if (!isAnidapBlocked(response)) return response
 
@@ -454,14 +451,14 @@ suspend fun cfAppGetAnidap(
 
         val cachedCookies = AnidapCFStore.getCookies()
         if (cachedCookies != null) {
-            response = try { app.get(url, headers = buildCfHeaders(), timeout = timeout) } catch (e: Exception) { throw e }
+            response = app.get(url, headers = buildCfHeaders(), timeout = timeout)
             if (!isAnidapBlocked(response)) return response
         }
 
         if (!bypassAllowed()) return@withLock
 
         AnidapCFStore.clear()
-        val bypassSuccess = showCFBypassDialogAndWait()
+        val bypassSuccess = withTimeoutOrNull(15_000L) { showCFBypassDialogAndWait() } ?: false
         markBypassAttempt(bypassSuccess)
 
         if (!bypassSuccess) {
@@ -469,7 +466,7 @@ suspend fun cfAppGetAnidap(
         }
 
         for (attempt in 1..2) {
-            response = try { app.get(url, headers = buildCfHeaders(), timeout = timeout) } catch (e: Exception) { throw e }
+            response = app.get(url, headers = buildCfHeaders(), timeout = timeout)
             if (!isAnidapBlocked(response)) {
                 return@withLock
             }

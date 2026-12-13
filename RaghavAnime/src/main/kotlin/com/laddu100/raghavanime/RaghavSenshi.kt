@@ -66,7 +66,7 @@ class RaghavSenshi : MainAPI() {
         "Referer" to "$mainUrl/"
     )
 
-    private suspend fun getJson(url: String, timeout: Long = 20_000L): String? {
+    private suspend fun getJson(url: String, timeout: Long = 20L): String? {
         return try {
             val res = cfGet(url, headers = apiHeaders, timeout = timeout)
             if (res.code == 200) res.text else null
@@ -75,7 +75,7 @@ class RaghavSenshi : MainAPI() {
         }
     }
 
-    private suspend fun postFilter(body: SenshiFilterBody, timeout: Long = 20_000L): SenshiFilterResponse? {
+    private suspend fun postFilter(body: SenshiFilterBody, timeout: Long = 20L): SenshiFilterResponse? {
         return try {
             val res = cfPost("$mainUrl/anime/filter", body = body.toJson(), headers = postHeaders, timeout = timeout)
             if (res.code == 200 || res.code == 201) parseJson<SenshiFilterResponse>(res.text) else null
@@ -242,18 +242,11 @@ class RaghavSenshi : MainAPI() {
         wantDub: Boolean,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        var masterText: String? = null
-        for (attempt in 0..2) {
-            if (attempt > 0) {
-                delay(1200L)
-            }
-            masterText = try {
-                val res = cfGet(master, headers = cdnHeaders, timeout = 20_000L)
-                if (res.code == 200) res.text else null
-            } catch (_: Exception) {
-                null
-            }
-            if (masterText != null) break
+        val masterText = try {
+            val res = cfGet(master, headers = cdnHeaders, timeout = 15L)
+            if (res.code == 200) res.text else null
+        } catch (_: Exception) {
+            null
         }
 
         // a plain master plays as it is, both audio tracks included: the token

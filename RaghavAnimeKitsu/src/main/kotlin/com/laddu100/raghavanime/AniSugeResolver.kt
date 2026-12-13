@@ -96,7 +96,7 @@ object PaheDownloadResolver {
 
         val redirector = base.trimEnd('/') + "/" + paheUrl.trimEnd('/').substringAfterLast('/')
         return try {
-            val res = app.get(redirector, allowRedirects = false)
+            val res = app.get(redirector, allowRedirects = false, timeout = 10L)
             val loc = res.headers["location"]
             if (loc != null && loc.startsWith("http")) loc else null
         } catch (e: Exception) {
@@ -130,7 +130,6 @@ class KwikExtractor : ExtractorApi() {
                     this.headers = mapOf("Referer" to pageUrl)
                 }
             )
-        } ?: run {
         }
     }
 
@@ -180,7 +179,7 @@ class KwikExtractor : ExtractorApi() {
         var tries = 0
         var code = 419
         var location = ""
-        while (code != 302 && tries < 10) {
+        while (code != 302 && tries < 3) {
             try {
                 val res = app.post(
                     action,
@@ -189,7 +188,8 @@ class KwikExtractor : ExtractorApi() {
                         "Referer" to pageUrl
                     ),
                     data = mapOf("_token" to token),
-                    allowRedirects = false
+                    allowRedirects = false,
+                    timeout = 10L
                 )
                 code = res.code
                 if (code == 302) location = res.headers["location"] ?: ""

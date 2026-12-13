@@ -134,7 +134,7 @@ object RaghavSenshiVhost {
         }
         var url: String? = null
         try {
-            val res = cfGet("$origin/", headers = baseHeaders(), timeout = 12_000L)
+            val res = cfGet("$origin/", headers = baseHeaders(), timeout = 12L)
             if (res.code == 200) {
                 url = Regex("""src=["']([^"']*vidcloud[^"']*\.js[^"']*)["']""")
                     .find(res.text)?.groupValues?.get(1)
@@ -155,7 +155,7 @@ object RaghavSenshiVhost {
             return cached
         }
         return try {
-            val res = cfGet(url, headers = baseHeaders(), timeout = 15_000L)
+            val res = cfGet(url, headers = baseHeaders(), timeout = 15L)
             if (res.code == 200 && res.text.contains("__oct")) {
                 bundleBody = res.text
                 res.text

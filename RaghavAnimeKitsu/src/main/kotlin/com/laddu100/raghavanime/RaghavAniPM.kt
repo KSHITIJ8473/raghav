@@ -40,10 +40,8 @@ class RaghavAniPM : MainAPI() {
 
     private suspend fun getJson(url: String, referer: String = "$mainUrl/"): String? {
         return try {
-            val res = app.get(url, headers = headers(referer), timeout = 30L)
-            if (res.code == 200) res.text else {
-                null
-            }
+            val res = app.get(url, headers = headers(referer), timeout = 15L)
+            if (res.code == 200) res.text else null
         } catch (e: Exception) {
             null
         }

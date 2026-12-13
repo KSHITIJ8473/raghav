@@ -22,7 +22,7 @@ object RaghavAniChanWeb {
 
     private const val TAG = "RaghavAniChan"
     private const val DEFAULT_URL = "https://anichan.to"
-    private const val FETCH_TIMEOUT = 40_000L
+    private const val FETCH_TIMEOUT = 15_000L
     private const val CACHE_TTL = 10 * 60 * 1000L
     private const val EMPTY_CACHE_TTL = 60 * 1000L
 
@@ -63,10 +63,12 @@ object RaghavAniChanWeb {
 
     private suspend fun waitForPage(): Boolean {
         if (pageReady && webView != null && loadedHost == host) return true
-        return suspendCancellableCoroutine { cont ->
-            readyWaiters.add { ok -> if (cont.isActive) cont.resume(ok) }
-            mainHandler.post { createIfNeeded(host) }
-        }
+        return withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine { cont ->
+                readyWaiters.add { ok -> if (cont.isActive) cont.resume(ok) }
+                mainHandler.post { createIfNeeded(host) }
+            }
+        } ?: false
     }
 
     @SuppressLint("SetJavaScriptEnabled")

@@ -12,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CancellationException
+import com.lagradost.api.Log
 import com.raghav.donation.DonationManager
 
 class AniSugeProvider : MainAPI() {
@@ -117,7 +118,8 @@ class AniSugeProvider : MainAPI() {
                 "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 "Referer" to "$mainUrl/"
             ),
-            interceptor = cfKiller
+            interceptor = cfKiller,
+            timeout = 15L
         ).text
     }
 
@@ -218,7 +220,8 @@ class AniSugeProvider : MainAPI() {
                 "Referer" to url,
                 "X-Requested-With" to "XMLHttpRequest"
             ),
-            interceptor = cfKiller
+            interceptor = cfKiller,
+            timeout = 10L
         ).text
 
         val epsJson = parseJson<EpsResponse>(epsResponseText)
@@ -321,7 +324,8 @@ class AniSugeProvider : MainAPI() {
                 "Referer" to "$baseUrl/watch/",
                 "X-Requested-With" to "XMLHttpRequest"
             ),
-            interceptor = cfKiller
+            interceptor = cfKiller,
+            timeout = 10L
         ).text
 
         val serverListJson = parseJson<EpsResponse>(serverListResponseText)
@@ -364,7 +368,8 @@ class AniSugeProvider : MainAPI() {
                             "Referer" to "$baseUrl/watch/",
                             "X-Requested-With" to "XMLHttpRequest"
                         ),
-                        interceptor = cfKiller
+                        interceptor = cfKiller,
+                        timeout = 10L
                     ).text
 
                     val serverInfoJson = parseJson<ServerInfoResponse>(serverInfoText)
@@ -410,11 +415,14 @@ class AniSugeProvider : MainAPI() {
                             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                             "Referer" to "$baseUrl/watch/",
                             "X-Requested-With" to "XMLHttpRequest"
-                        )
+                        ),
+                        timeout = 10L
                     ).text
                     val serverInfoJson = parseJson<ServerInfoResponse>(serverInfoText)
                     embedUrl = serverInfoJson.result?.url
-                } catch (_: Exception) {}
+                } catch (e: Exception) {
+                    Log.d("AniSuge", "mapper server info failed: ${e.javaClass.simpleName}")
+                }
                 if (embedUrl.isNullOrBlank()) embedUrl = streamUrl
 
                 try {
@@ -513,9 +521,11 @@ class AniSugeProvider : MainAPI() {
                     additionalUrls = listOf(Regex("""(?i)\.(m3u8|mp4)(?:\?|$)""")),
                     script = """document.querySelector('button,[role="button"],.jw-icon-display,.vds-play-button')?.click();""",
                     useOkhttp = false,
-                    timeout = 30_000L
+                    timeout = 15_000L
                 )
-                val resolved = RaghavPerf.withWebView { app.get(playerUrl, referer = "$baseUrl/", interceptor = resolver).url }
+                val resolved = RaghavPerf.withWebView {
+                    app.get(playerUrl, referer = "$baseUrl/", interceptor = resolver, timeout = 20L).url
+                }
                 when {
                     resolved.contains(".m3u8", ignoreCase = true) -> {
                         M3u8Helper.generateM3u8(

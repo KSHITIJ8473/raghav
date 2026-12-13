@@ -19,6 +19,7 @@ import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -590,7 +591,7 @@ class RaghavAnime : MainAPI() {
         if (!reuse) {
             pass.job = loadScope.launch {
                 RaghavPerf.runLimitedAsync(concurrency, ordered.map { (name, task) ->
-                    { runBoundedSource(name, task) }
+                    { runBoundedSource(name, task, pass) }
                 })
             }
         } else {
@@ -600,7 +601,11 @@ class RaghavAnime : MainAPI() {
 
         // the player only collects links while this call is open, so it stays
         // up for the full pass and every source gets its turn
-        withTimeoutOrNull(MAX_SOURCE_WAIT_MS) { pass.job?.join() }
+        val finished = withTimeoutOrNull(MAX_SOURCE_WAIT_MS) { pass.job?.join() }
+        if (finished == null) {
+            // stop the leftover source work from burning cpu once the wait is over
+            pass.job?.cancel()
+        }
 
         pass.links.forEach(rawCallback)
         pass.subs.forEach(subtitleCallback)
@@ -608,26 +613,56 @@ class RaghavAnime : MainAPI() {
         return true
     }
 
-    private suspend fun runBoundedSource(tag: String, task: suspend () -> Unit) {
+    private suspend fun runBoundedSource(tag: String, task: suspend () -> Unit, pass: SourcePass) {
         val start = System.currentTimeMillis()
-        var ok = false
-        try {
+        val linksBefore = pass.links.size
+        var failure: Throwable? = null
+
+        val succeeded = withTimeoutOrNull(PER_SOURCE_BUDGET_MS) {
             try {
                 task()
-                ok = true
-            } catch (c: CancellationException) {
-                throw c
+                true
             } catch (e: Throwable) {
-                delay(750)
-                task()
-                ok = true
+                if (e is CancellationException) throw e
+                failure = e
+                false
             }
-            RaghavSourceStats.record(tag, ok, System.currentTimeMillis() - start)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: Throwable) {
-            RaghavSourceStats.record(tag, ok, System.currentTimeMillis() - start)
         }
+        if (succeeded == null) {
+            Log.d(TAG, "$tag hit its per-source budget")
+            RaghavSourceStats.record(tag, false, System.currentTimeMillis() - start)
+            return
+        }
+        if (succeeded) {
+            RaghavSourceStats.record(tag, true, System.currentTimeMillis() - start)
+            return
+        }
+
+        val elapsed = System.currentTimeMillis() - start
+        if (pass.links.size > linksBefore || elapsed >= FAST_FAIL_RETRY_MS) {
+            Log.d(TAG, "$tag failed after ${elapsed}ms: ${failure?.javaClass?.simpleName}")
+            RaghavSourceStats.record(tag, false, elapsed)
+            return
+        }
+
+        // a quick failure with nothing emitted is usually a dropped connection,
+        // so it gets exactly one retry before giving the slot back
+        delay(750)
+        var retryFailure: Throwable? = null
+        val retryOk = withTimeoutOrNull(PER_SOURCE_BUDGET_MS) {
+            try {
+                task()
+                true
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                retryFailure = e
+                false
+            }
+        }
+        if (retryOk != true) {
+            Log.d(TAG, "$tag retry failed: ${retryFailure?.javaClass?.simpleName}")
+        }
+        RaghavSourceStats.record(tag, retryOk == true, System.currentTimeMillis() - start)
     }
 
     private fun cleanTitle(s: String): String {
@@ -683,7 +718,9 @@ class RaghavAnime : MainAPI() {
             SourceCache.warm(provider, animeKey, isDub, resolve)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.d(TAG, "$provider warmup failed: ${e.javaClass.simpleName}")
+        }
     }
 
     private fun prefetchSources(kitsuId: Int, anilistId: Int?, title: String, jpTitle: String?, year: Int?) {
@@ -844,6 +881,7 @@ class RaghavAnime : MainAPI() {
                 }.awaitAll()
             }
         }
+        val anySearchFailed = searches.any { it == null }
 
         data class Wave(val score: Int, val result: SearchResponse)
         val candidates = mutableListOf<Wave>()
@@ -886,10 +924,9 @@ class RaghavAnime : MainAPI() {
             }
         }
         if (fallback != null) return SourceCache.Match(fallback, false)
-        if (loadTried > 0 && !openedAny) {
-            throw IllegalStateException("AniWaves is unreachable right now")
-        }
-        if (titles.isNotEmpty() && searches.all { it == null }) {
+        // nothing opened although matches existed, or an alias search never
+        // answered: treat it as a hiccup so the title is not remembered as absent
+        if ((loadTried > 0 && !openedAny) || anySearchFailed) {
             throw IllegalStateException("AniWaves is unreachable right now")
         }
         return null
@@ -973,6 +1010,7 @@ class RaghavAnime : MainAPI() {
                 }.awaitAll()
             }
         }
+        val anySearchFailed = searches.any { it == null }
 
         val allCandidates = mutableListOf<Candidate>()
         for (searchResults in searches) {
@@ -1027,12 +1065,9 @@ class RaghavAnime : MainAPI() {
         }
 
         if (fallback != null) return SourceCache.Match(fallback, false)
-        // nothing opened although matches existed: the site hiccuped, so let the
-        // caller retry instead of remembering the title as absent
-        if (loadTried > 0 && !openedAny) {
-            throw IllegalStateException("$sourceTag is unreachable right now")
-        }
-        if (searchTitles.isNotEmpty() && searches.all { it == null }) {
+        // nothing opened although matches existed, or an alias search never
+        // answered: treat it as a hiccup so the title is not remembered as absent
+        if ((loadTried > 0 && !openedAny) || anySearchFailed) {
             throw IllegalStateException("$sourceTag is unreachable right now")
         }
         return null
@@ -1052,8 +1087,11 @@ class RaghavAnime : MainAPI() {
     companion object {
         var hasShownThisSession = false
         private val homePageCache = mutableMapOf<String, List<KitsuMedia>>()
+        private const val TAG = "RaghavAnime"
         private const val MAX_SOURCE_WAIT_MS = 35_000L
         private const val PASS_TTL_MS = 10 * 60 * 1000L
+        private const val PER_SOURCE_BUDGET_MS = 30_000L
+        private const val FAST_FAIL_RETRY_MS = 3_000L
     }
 }
 

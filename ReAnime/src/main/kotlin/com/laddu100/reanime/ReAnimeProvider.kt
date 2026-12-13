@@ -238,7 +238,7 @@ class ReAnimeProvider : MainAPI() {
         coroutineScope {
             val softJob = async {
                 softsub?.let { (id, variant) ->
-                    FlixDownload.resolve(id, variant, 12000L)?.let { file ->
+                    FlixDownload.resolve(id, variant)?.let { file ->
                         any = true
                         val label = "Re:ANIME - Sub & Dub" + (file.size?.let { " ($it)" } ?: "")
                         callback.invoke(
@@ -252,7 +252,7 @@ class ReAnimeProvider : MainAPI() {
             }
             val hardJob = async {
                 hardsub?.let { (id, _) ->
-                    FlixDownload.resolve(id, 3, 45000L)?.let { file ->
+                    FlixDownload.resolve(id, 3)?.let { file ->
                         any = true
                         val label = "Re:ANIME Hardsub" + (file.size?.let { " ($it)" } ?: "")
                         callback.invoke(

@@ -81,7 +81,7 @@ class RaghavAnidap : MainAPI() {
         if (query.length < 2) return emptyList()
         return try {
             val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-            val res = app.get("$mainUrl/api/anime/search?q=$encoded", headers = baseHeaders, timeout = 30L)
+            val res = app.get("$mainUrl/api/anime/search?q=$encoded", headers = baseHeaders, timeout = 15L)
             val root = parseJson<com.fasterxml.jackson.databind.JsonNode>(res.text)
             val results = root.path("results")
             if (!results.isArray) emptyList()
@@ -109,7 +109,7 @@ class RaghavAnidap : MainAPI() {
         if (animeId.isBlank()) return null
 
         return try {
-            val detailRes = app.get("$mainUrl/api/anime/$animeId", headers = baseHeaders, timeout = 30L)
+            val detailRes = app.get("$mainUrl/api/anime/$animeId", headers = baseHeaders, timeout = 15L)
             val root = parseJson<com.fasterxml.jackson.databind.JsonNode>(detailRes.text)
             val data = root.path("data").let { if (it.isObject && it.size() > 0) it else root }
 

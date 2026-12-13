@@ -46,7 +46,7 @@ object ReAnimeApi {
         val bases = (listOf(mainUrl) + FALLBACKS).distinct()
         for (base in bases) {
             val response = try {
-                app.get("$base$path", headers = headers, timeout = 12000L)
+                app.get("$base$path", headers = headers, timeout = 12L)
             } catch (_: Exception) {
                 continue
             }

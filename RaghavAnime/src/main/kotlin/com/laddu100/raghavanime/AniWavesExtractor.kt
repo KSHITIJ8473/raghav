@@ -2,6 +2,7 @@ package com.laddu100.raghavanime
 
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.ExtractorApi
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -29,9 +30,11 @@ class AniWavesWebView(private val sourceName: String, private val baseUrl: Strin
                 additionalUrls = listOf(Regex("""(?i)\.(m3u8|mp4)(?:\?|$)""")),
                 script = """document.querySelector('button,[role="button"],.jw-icon-display,.vds-play-button')?.click();""",
                 useOkhttp = false,
-                timeout = 30_000L
+                timeout = 15_000L
             )
-            val resolved = RaghavPerf.withWebView { app.get(url, referer = referer ?: mainUrl, interceptor = resolver).url }
+            val resolved = RaghavPerf.withWebView {
+                app.get(url, referer = referer ?: mainUrl, interceptor = resolver, timeout = 20L).url
+            }
             val headers = mapOf("Referer" to url)
             when {
                 resolved.contains(".m3u8", ignoreCase = true) -> {
@@ -52,6 +55,7 @@ class AniWavesWebView(private val sourceName: String, private val baseUrl: Strin
                 }
             }
         }.onFailure { error ->
+            Log.d("AniWaves", "$sourceName resolve failed: ${error.javaClass.simpleName}")
         }
     }
 }
@@ -72,7 +76,8 @@ class AniWavesEchoVideo : ExtractorApi() {
             referer = referer ?: "https://aniwaves.ru/",
             headers = mapOf(
                 "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            )
+            ),
+            timeout = 15L
         )
 
         val html = response.text
@@ -152,7 +157,7 @@ class AniWavesFilemoon : ExtractorApi() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ) {
-        val response = app.get(url, referer = referer ?: "https://aniwaves.ru/")
+        val response = app.get(url, referer = referer ?: "https://aniwaves.ru/", timeout = 15L)
         val html = response.text
 
         val packedRegex = Regex("""eval\(function\(p,a,c,k,e,d\).*?\)\)""", RegexOption.DOT_MATCHES_ALL)
@@ -202,7 +207,7 @@ class AniWavesMyVidPlay : ExtractorApi() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ) {
-        val response = app.get(url, referer = referer ?: "https://aniwaves.ru/")
+        val response = app.get(url, referer = referer ?: "https://aniwaves.ru/", timeout = 15L)
         val html = response.text
 
         val m3u8Regex = Regex("""(?:file|src|source)\s*[:=]\s*["'](https?://[^"']*\.m3u8[^"']*)["']""")

@@ -24,6 +24,7 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import com.lagradost.api.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -218,7 +219,7 @@ class RaghavAniKage : MainAPI() {
 
         val url = "${apiUrl()}/browse?q=${URLEncoder.encode(query, "UTF-8")}&sort=popularity&page=1&limit=25&adult=true"
         val response = try {
-            app.get(url, headers = apiHeaders).text
+            app.get(url, headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
             return emptyList()
         }
@@ -244,7 +245,7 @@ class RaghavAniKage : MainAPI() {
         val slug = url.substringAfterLast("/")
 
         val detailResponse = try {
-            app.get("${apiUrl()}/$slug", headers = apiHeaders).text
+            app.get("${apiUrl()}/$slug", headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
             return null
         }
@@ -276,7 +277,7 @@ class RaghavAniKage : MainAPI() {
         }
 
         val episodesResponse = try {
-            app.get("${apiUrl()}/$slug/episodes", headers = apiHeaders).text
+            app.get("${apiUrl()}/$slug/episodes", headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
             return null
         }
@@ -366,7 +367,7 @@ class RaghavAniKage : MainAPI() {
     private suspend fun findSlugByAnilistId(query: String, anilistId: Int): String? {
         val url = "${apiUrl()}/browse?q=${URLEncoder.encode(query, "UTF-8")}&sort=popularity&page=1&limit=25&adult=true"
         val response = try {
-            app.get(url, headers = apiHeaders).text
+            app.get(url, headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
             return null
         }
@@ -396,7 +397,7 @@ class RaghavAniKage : MainAPI() {
         val number = epNum.toIntOrNull() ?: return null
         runtimeCache[slug]?.get(number)?.let { return it }
         val text = try {
-            app.get("${apiUrl()}/$slug/episodes", headers = apiHeaders).text
+            app.get("${apiUrl()}/$slug/episodes", headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
             return null
         }
@@ -412,7 +413,7 @@ class RaghavAniKage : MainAPI() {
     private suspend fun getServerList(slug: String, epNum: String): List<ServerInfo> {
         val url = "${apiUrl()}/$slug/episodes/$epNum/servers"
         val response = try {
-            app.get(url, headers = apiHeaders).text
+            app.get(url, headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
             return emptyList()
         }
@@ -436,7 +437,7 @@ class RaghavAniKage : MainAPI() {
         val sourcesUrl = "${apiUrl()}/$slug/episodes/$epNum/sources?provider=$providerId&lang=$lang&server=$serverId"
 
         val responseText = try {
-            app.get(sourcesUrl, headers = apiHeaders).text
+            app.get(sourcesUrl, headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
             return null
         }
@@ -444,7 +445,7 @@ class RaghavAniKage : MainAPI() {
 
         if (parsed.stale == true) {
             try {
-                val freshText = app.get("$sourcesUrl&_=${System.currentTimeMillis()}", headers = apiHeaders).text
+                val freshText = app.get("$sourcesUrl&_=${System.currentTimeMillis()}", headers = apiHeaders, timeout = 10L).text
                 parseSourcesResponse(freshText)?.let { parsed = it }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -492,7 +493,8 @@ class RaghavAniKage : MainAPI() {
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.d("AniKage", "server ${server.id} failed: ${e.javaClass.simpleName}")
                     }
                 }
             }.awaitAll()
@@ -634,7 +636,8 @@ class RaghavAniKage : MainAPI() {
                         if (emitted) found.set(true)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.d("AniKage", "source ${source.namePrefix} failed: ${e.javaClass.simpleName}")
                     }
                 }
             } + pendingEmbeds.map { embed ->
@@ -645,7 +648,8 @@ class RaghavAniKage : MainAPI() {
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.d("AniKage", "embed ${embed.label} failed: ${e.javaClass.simpleName}")
                     }
                 }
             }

@@ -9,6 +9,10 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.ConcurrentHashMap
 
 class RaghavAniNami : MainAPI() {
     override var mainUrl = "https://www.aninami.site"
@@ -77,7 +81,7 @@ class RaghavAniNami : MainAPI() {
             ?: return null
 
         val epsText = try {
-            app.get("$mainUrl/api/episodes/$anilistId", headers = apiHeaders).textLarge
+            app.get("$mainUrl/api/episodes/$anilistId", headers = apiHeaders, timeout = 15L).textLarge
         } catch (e: Exception) {
             return null
         }
@@ -140,84 +144,95 @@ class RaghavAniNami : MainAPI() {
             return false
         }
 
+        val seenUrls = ConcurrentHashMap.newKeySet<String>()
+        val results = coroutineScope {
+            epIds.map { epId ->
+                async { resolveEpId(epId, requestedAudio, seenUrls, subtitleCallback, callback) }
+            }.awaitAll()
+        }
+        return results.any { it }
+    }
+
+    private suspend fun resolveEpId(
+        epId: String,
+        requestedAudio: String,
+        seenUrls: MutableSet<String>,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val parts = epId.split("/")
+        if (parts.size < 5 || parts[0] != "watch") {
+            return false
+        }
+        val provider = parts[1]
+        val anilistId = parts[2]
+        val audioType = parts[3]
+        val slug = parts.drop(4).joinToString("/")
+        if (provider.isEmpty() || slug.isEmpty()) return false
+
+        val watchUrl = "$mainUrl/api/watch/$provider/$anilistId/$audioType/$slug"
+        val streamsText = try {
+            app.get(watchUrl, headers = apiHeaders, timeout = 10L).text
+        } catch (e: Exception) {
+            return false
+        }
+        val streams = try {
+            parseJson<StreamResponse>(streamsText).results?.streams
+        } catch (e: Exception) {
+            null
+        } ?: return false
+
         var found = false
-        val seenUrls = mutableSetOf<String>()
+        for (stream in streams) {
+            val streamUrl = stream.url ?: continue
+            if (streamUrl.isBlank() || !seenUrls.add(streamUrl)) continue
+            val referer = stream.referer?.takeIf { it.isNotBlank() } ?: "$mainUrl/"
+            val qualityLabel = stream.quality?.takeIf { it.isNotBlank() } ?: "Auto"
+            val serverTag = stream.server?.takeIf { it.isNotBlank() }
 
-        for (epId in epIds) {
-            val parts = epId.split("/")
-            if (parts.size < 5 || parts[0] != "watch") {
-                continue
-            }
-            val provider = parts[1]
-            val anilistId = parts[2]
-            val audioType = parts[3]
-            val slug = parts.drop(4).joinToString("/")
-            if (provider.isEmpty() || slug.isEmpty()) continue
-
-            val watchUrl = "$mainUrl/api/watch/$provider/$anilistId/$audioType/$slug"
-            val streamsText = try {
-                app.get(watchUrl, headers = apiHeaders).text
-            } catch (e: Exception) {
-                continue
-            }
-            val streams = try {
-                parseJson<StreamResponse>(streamsText).results?.streams
-            } catch (e: Exception) {
-                continue
-            } ?: continue
-
-            for (stream in streams) {
-                val streamUrl = stream.url ?: continue
-                if (streamUrl.isBlank() || !seenUrls.add(streamUrl)) continue
-                val referer = stream.referer?.takeIf { it.isNotBlank() } ?: "$mainUrl/"
-                val qualityLabel = stream.quality?.takeIf { it.isNotBlank() } ?: "Auto"
-                val serverTag = stream.server?.takeIf { it.isNotBlank() }
-
-                when (stream.type?.lowercase()) {
-                    "hls" -> {
-                        val label = listOfNotNull("AniNami", serverTag, qualityLabel).joinToString(" ")
-                        val host = try {
-                            java.net.URL(streamUrl).host
-                        } catch (e: Exception) {
-                            ""
-                        }
-                        if ((host.endsWith("vivibebe.site") || host.endsWith("bibiemb.xyz")) &&
-                            !RaghavEmbeds.streamPlayable(streamUrl, referer)
-                        ) {
-                            continue
-                        }
-                        callback.invoke(
-                            newExtractorLink(label, label, streamUrl, ExtractorLinkType.M3U8) {
-                                this.quality = parseQuality(stream.quality)
-                                this.headers = mapOf("Referer" to referer)
-                            }
-                        )
-                        found = true
+            when (stream.type?.lowercase()) {
+                "hls" -> {
+                    val label = listOfNotNull("AniNami", serverTag, qualityLabel).joinToString(" ")
+                    val host = try {
+                        java.net.URL(streamUrl).host
+                    } catch (e: Exception) {
+                        ""
                     }
-                    "mp4", "video" -> {
-                        val label = listOfNotNull("AniNami", serverTag, qualityLabel).joinToString(" ")
-                        callback.invoke(
-                            newExtractorLink(label, label, streamUrl, ExtractorLinkType.VIDEO) {
-                                this.quality = parseQuality(stream.quality)
-                                this.headers = mapOf("Referer" to referer)
-                            }
-                        )
-                        found = true
+                    if ((host.endsWith("vivibebe.site") || host.endsWith("bibiemb.xyz")) &&
+                        !RaghavEmbeds.streamPlayable(streamUrl, referer)
+                    ) {
+                        continue
                     }
-                    else -> {
-                        try {
-                            val label = listOfNotNull("AniNami", serverTag).joinToString(" ")
-                            if (RaghavEmbeds.resolveEmbed(streamUrl, referer, label, "AniNami", requestedAudio, subtitleCallback, callback)) {
-                                found = true
-                            }
-                        } catch (e: Exception) {
-                            if (e is CancellationException) throw e
+                    callback.invoke(
+                        newExtractorLink(label, label, streamUrl, ExtractorLinkType.M3U8) {
+                            this.quality = parseQuality(stream.quality)
+                            this.headers = mapOf("Referer" to referer)
                         }
+                    )
+                    found = true
+                }
+                "mp4", "video" -> {
+                    val label = listOfNotNull("AniNami", serverTag, qualityLabel).joinToString(" ")
+                    callback.invoke(
+                        newExtractorLink(label, label, streamUrl, ExtractorLinkType.VIDEO) {
+                            this.quality = parseQuality(stream.quality)
+                            this.headers = mapOf("Referer" to referer)
+                        }
+                    )
+                    found = true
+                }
+                else -> {
+                    try {
+                        val label = listOfNotNull("AniNami", serverTag).joinToString(" ")
+                        if (RaghavEmbeds.resolveEmbed(streamUrl, referer, label, "AniNami", requestedAudio, subtitleCallback, callback)) {
+                            found = true
+                        }
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
                     }
                 }
             }
         }
-
         return found
     }
 

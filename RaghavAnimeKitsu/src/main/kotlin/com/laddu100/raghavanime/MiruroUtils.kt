@@ -297,7 +297,7 @@ object MiruroCloudflare {
 
                     Handler(Looper.getMainLooper()).postDelayed({
                         finish(null)
-                    }, 30000)
+                    }, 15000)
                 } catch (e: Exception) {
                     finish(null)
                 }
@@ -355,7 +355,7 @@ private suspend fun miruroPipeRequestForDomain(
     MiruroCloudflare.getCookies(domain)?.let { headers["Cookie"] = it }
 
     try {
-        val response = app.get(pipeUrl, headers = headers, timeout = 30)
+        val response = app.get(pipeUrl, headers = headers, timeout = 15L)
         if (response.code == 200) {
             val body = response.text
             if (!MiruroCloudflare.isCloudflareBlock(body, 200)) {
@@ -382,7 +382,6 @@ private suspend fun miruroPipeRequestForDomain(
         } catch (e: Exception) {
             if (e is CancellationException) throw e
         }
-    } else {
     }
 
     throw Exception("Failed on $domain for /$path")

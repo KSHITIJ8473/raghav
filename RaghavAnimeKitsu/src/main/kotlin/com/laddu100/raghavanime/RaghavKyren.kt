@@ -14,6 +14,10 @@ import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import com.lagradost.api.Log
 
 class RaghavKyren : MainAPI() {
     override var mainUrl = "https://kyren.moe"
@@ -69,79 +73,90 @@ class RaghavKyren : MainAPI() {
     ): Boolean {
         val lang = if (isDub) "dub" else "sub"
         val encodedTitle = URLEncoder.encode(title ?: "", "UTF-8")
-        var found = false
 
-        for (server in servers) {
-            try {
-                val streamUrl = "$mainUrl/api/stream/$anilistId/$episode?lang=$lang&title=$encodedTitle&server=$server"
+        return coroutineScope {
+            servers.map { server ->
+                async { loadFromServer(server, anilistId, episode, lang, encodedTitle, subtitleCallback, callback) }
+            }.awaitAll().any { it }
+        }
+    }
 
-                val res = app.get(streamUrl, headers = apiHeaders)
-                val parsed = parseJson<StreamResponse>(res.text)
+    private suspend fun loadFromServer(
+        server: String,
+        anilistId: Int,
+        episode: Int,
+        lang: String,
+        encodedTitle: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        try {
+            val streamUrl = "$mainUrl/api/stream/$anilistId/$episode?lang=$lang&title=$encodedTitle&server=$server"
 
-                if (parsed.ok != true) {
-                    continue
+            val res = app.get(streamUrl, headers = apiHeaders, timeout = 10L)
+            val parsed = parseJson<StreamResponse>(res.text)
+
+            if (parsed.ok != true) {
+                return false
+            }
+
+            val sources = parsed.sources ?: emptyList()
+            if (sources.isEmpty()) {
+                return false
+            }
+
+            var found = false
+            for (source in sources) {
+                val sourceUrl = source.url ?: continue
+                if (sourceUrl.isBlank()) continue
+
+                val providerName = source.provider ?: server
+                val langLabel = if (source.isDub == true || source.language == "dub") "Dub" else "Sub"
+                val quality = when (source.quality?.lowercase()) {
+                    "1080p" -> Qualities.P1080.value
+                    "720p" -> Qualities.P720.value
+                    "480p" -> Qualities.P480.value
+                    "360p" -> Qualities.P360.value
+                    else -> Qualities.Unknown.value
                 }
 
-                val sources = parsed.sources ?: emptyList()
-                if (sources.isEmpty()) {
-                    continue
-                }
-
-                for (source in sources) {
-                    val sourceUrl = source.url ?: continue
-                    if (sourceUrl.isBlank()) continue
-
-                    val providerName = source.provider ?: server
-                    val langLabel = if (source.isDub == true || source.language == "dub") "Dub" else "Sub"
-                    val quality = when (source.quality?.lowercase()) {
-                        "1080p" -> Qualities.P1080.value
-                        "720p" -> Qualities.P720.value
-                        "480p" -> Qualities.P480.value
-                        "360p" -> Qualities.P360.value
-                        else -> Qualities.Unknown.value
+                when (source.type) {
+                    "hls" -> {
+                        callback.invoke(
+                            newExtractorLink(
+                                source = "Kyren",
+                                name = "$providerName $langLabel",
+                                url = sourceUrl,
+                                type = ExtractorLinkType.M3U8
+                            ) {
+                                this.quality = quality
+                                this.headers = mapOf(
+                                    "User-Agent" to browserUA,
+                                    "Referer" to "$mainUrl/"
+                                )
+                            }
+                        )
+                        found = true
                     }
-
-                    when (source.type) {
-                        "hls" -> {
-                            callback.invoke(
-                                newExtractorLink(
-                                    source = "Kyren",
-                                    name = "$providerName $langLabel",
-                                    url = sourceUrl,
-                                    type = ExtractorLinkType.M3U8
-                                ) {
-                                    this.quality = quality
-                                    this.headers = mapOf(
-                                        "User-Agent" to browserUA,
-                                        "Referer" to "$mainUrl/"
-                                    )
-                                }
-                            )
+                    else -> {
+                        if (loadExtractor(sourceUrl, "$mainUrl/", subtitleCallback, callback)) {
                             found = true
                         }
-                        else -> {
-                            val loaded = loadExtractor(sourceUrl, "$mainUrl/", subtitleCallback, callback)
-                            if (loaded) {
-                                found = true
-                            } else {
-                            }
-                        }
                     }
                 }
-
-                parsed.subtitles?.forEach { sub ->
-                    val subUrl = sub.url ?: return@forEach
-                    if (subUrl.isBlank()) return@forEach
-                    val subLabel = sub.label ?: sub.lang ?: "English"
-                    subtitleCallback.invoke(SubtitleFile(subLabel, subUrl))
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
             }
-        }
 
-        if (!found) {
+            parsed.subtitles?.forEach { sub ->
+                val subUrl = sub.url ?: return@forEach
+                if (subUrl.isBlank()) return@forEach
+                val subLabel = sub.label ?: sub.lang ?: "English"
+                subtitleCallback.invoke(SubtitleFile(subLabel, subUrl))
+            }
+            return found
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.d("Kyren", "server $server failed: ${e.javaClass.simpleName}")
+            return false
         }
-        return found
     }
 }

@@ -26,11 +26,13 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
 import com.lagradost.nicehttp.NiceResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -381,13 +383,15 @@ internal fun senshiHeaders(base: Map<String, String>, url: String): Map<String, 
 internal fun initSenshiCFBypass(context: Context) {
     try {
         SenshiCookieStore.init(context)
-    } catch (_: Exception) {}
+    } catch (e: Exception) {
+        Log.d("RaghavSenshi", "cookie store init failed: ${e.javaClass.simpleName}")
+    }
 }
 
 internal suspend fun cfGet(
     url: String,
     headers: Map<String, String> = emptyMap(),
-    timeout: Long = 20_000L
+    timeout: Long = 20L
 ): NiceResponse {
     val host = hostOf(url)
 
@@ -404,7 +408,7 @@ internal suspend fun cfGet(
 
         if (!bypassAllowed()) return@withLock
 
-        val solved = showBypassDialogAndWait(url)
+        val solved = withTimeoutOrNull(15_000L) { showBypassDialogAndWait(url) } ?: false
         markBypassAttempt(solved)
         if (!solved) {
             return@withLock
@@ -423,7 +427,7 @@ internal suspend fun cfPost(
     url: String,
     body: String,
     headers: Map<String, String> = emptyMap(),
-    timeout: Long = 20_000L
+    timeout: Long = 20L
 ): NiceResponse {
     val host = hostOf(url)
 
@@ -442,7 +446,7 @@ internal suspend fun cfPost(
 
         if (!bypassAllowed()) return@withLock
 
-        val solved = showBypassDialogAndWait(url)
+        val solved = withTimeoutOrNull(15_000L) { showBypassDialogAndWait(url) } ?: false
         markBypassAttempt(solved)
         if (!solved) {
             return@withLock

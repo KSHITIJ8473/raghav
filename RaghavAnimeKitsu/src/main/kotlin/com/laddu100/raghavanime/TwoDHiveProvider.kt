@@ -39,7 +39,7 @@ class RaghavTwoDHive : MainAPI() {
     private suspend fun quickGet(url: String, referer: String? = null): String {
         val headers = mutableMapOf("User-Agent" to userAgent)
         headers["Referer"] = referer ?: "$mainUrl/"
-        return app.get(url = url, headers = headers).text
+        return app.get(url = url, headers = headers, timeout = 15L).text
     }
 
     private fun parseGrid(soup: Document): List<SearchResponse> {
@@ -449,7 +449,7 @@ class RaghavTwoDHive : MainAPI() {
 
         (function attempt() {
             attempts += 1;
-            if (attempts > 3) return;
+            if (attempts > 2) return;
             run().catch(function () {
                 setTimeout(attempt, 5000);
             });
@@ -469,9 +469,11 @@ class RaghavTwoDHive : MainAPI() {
             val resolver = WebViewResolver(
                 interceptUrl = Regex("""(?i)\.(m3u8|mp4)(?:[?#]|$)"""),
                 script = babaSolverScript,
-                useOkhttp = false, timeout = 30_000L
+                useOkhttp = false, timeout = 15_000L
             )
-            val resolved = RaghavPerf.withWebView { app.get(embedUrl, referer = epUrl, interceptor = resolver).url }
+            val resolved = RaghavPerf.withWebView {
+                app.get(embedUrl, referer = epUrl, interceptor = resolver, timeout = 20L).url
+            }
             if (resolved.contains(".m3u8") || resolved.contains(".mp4")) {
                 val linkType = if (resolved.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
                 callback(

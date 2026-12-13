@@ -1,9 +1,12 @@
 package com.laddu100.raghavanime
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 
 object FlixDownload {
+
+    private const val TAG = "FlixDownload"
 
     const val BASE = "https://flixcloud.cc"
     const val USER_AGENT =
@@ -25,16 +28,11 @@ object FlixDownload {
         val size: String?
     )
 
-    private const val PAGE_TIMEOUT_MS = 15000L
+    private const val PAGE_TIMEOUT = 15L
+    private const val DEFAULT_PROBE_TIMEOUT = 3L
 
-    private val idRegex = Regex("""/e/([a-z0-9]+)""", RegexOption.IGNORE_CASE)
-    private val variantRegex = Regex("""[?&]v=(\d+)""")
     private val statusRegex = Regex(""""status":"(\w+)"""")
     private val qualityRegex = Regex("""(\d{3,4})p""")
-
-    fun embedId(embedUrl: String): String? = idRegex.find(embedUrl)?.groupValues?.get(1)
-
-    fun variantOf(embedUrl: String): Int = variantRegex.find(embedUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
     private fun headers(): Map<String, String> = mapOf(
         "User-Agent" to USER_AGENT,
@@ -67,25 +65,18 @@ object FlixDownload {
         return data.getOrNull(index)
     }
 
-    suspend fun resolve(embedId: String, variant: Int, waitMs: Long): File? {
+    suspend fun resolve(embedId: String, variant: Int, probeTimeout: Long = DEFAULT_PROBE_TIMEOUT): File? {
         val headers = headers()
-        val page = try {
-            app.get("$BASE/d/$embedId/__data.json?v=$variant", headers = headers, timeout = PAGE_TIMEOUT_MS)
-        } catch (_: Exception) {
+        val info = try {
+            val page = app.get("$BASE/d/$embedId/__data.json?v=$variant", headers = headers, timeout = PAGE_TIMEOUT)
+            if (!page.isSuccessful) null else parsePage(page.text)
+        } catch (e: Exception) {
+            Log.d(TAG, "embed request failed: ${e.javaClass.simpleName}")
             null
         } ?: return null
-        if (!page.isSuccessful) return null
-        val info = parsePage(page.text) ?: return null
         if (info.disabled) return null
 
-        val progress = try {
-            app.get("${info.base}/download/${info.fileId}/progress?token=${info.token}", headers = headers, timeout = waitMs)
-        } catch (_: Exception) {
-            null
-        } ?: return null
-        if (!progress.isSuccessful) return null
-        val state = statusRegex.findAll(progress.text).lastOrNull()?.groupValues?.get(1) ?: return null
-        if (state != "ready") return null
+        probeBuildState(info, headers, probeTimeout)
 
         return File(
             url = "${info.base}/download/${info.fileId}?token=${info.token}",
@@ -93,5 +84,23 @@ object FlixDownload {
             size = info.size,
             headers = headers - "Accept"
         )
+    }
+
+    // the progress request also kicks off the server-side build, so a short
+    // probe is enough and the deterministic download link is returned right away
+    private suspend fun probeBuildState(info: Page, headers: Map<String, String>, probeTimeout: Long) {
+        val state = try {
+            val progress = app.get(
+                "${info.base}/download/${info.fileId}/progress?token=${info.token}",
+                headers = headers,
+                timeout = probeTimeout
+            )
+            if (!progress.isSuccessful) null
+            else statusRegex.findAll(progress.text).lastOrNull()?.groupValues?.get(1)
+        } catch (e: Exception) {
+            Log.d(TAG, "progress probe stopped early: ${e.javaClass.simpleName}")
+            null
+        }
+        Log.d(TAG, "build state: $state")
     }
 }

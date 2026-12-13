@@ -882,24 +882,32 @@ class RaghavAnime : MainAPI() {
 
         prefetchJob?.cancel()
         prefetchJob = prefetchScope.launch {
-            delay(750)
-            launch {
-                try { RaghavSenshiVhost.warmup() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            }
-            for (isDub in listOf(false, true)) {
-                if (!isActive) return@launch
-                RaghavPerf.runLimitedAsync(RaghavPerf.prefetchConcurrency(), listOf(
-                    { warmSource("AniWaves", key, isDub) { resolveAniWaves(titles, targets, null, isDub)?.episodes } },
-                    { warmSource("2DHive", key, isDub) { resolveTwoDHive(titles, targets, null, isDub, year)?.episodes } },
-                    { warmSource("AniKoto", key, isDub) { resolveAniKoto(titles, targets, null, isDub, year)?.episodes } },
-                    { warmSource("GoTaku", key, isDub) { resolveGoTaku(titles, targets, null, isDub, year)?.episodes } },
-                    { if (aniId > 0) warmSource("AniNami", key, isDub) { resolveAniNami(aniId, null, isDub)?.episodes } },
-                    { warmSource("Xanime", key, isDub) { resolveXanime(titles, targets, null, isDub, year)?.episodes } },
-                    { warmSource("Senshi", key, isDub) { resolveSenshi(titles, targets, null, isDub, year)?.episodes } },
-                    { warmSource("AniSuge", key, isDub) { resolveAniSuge(titles, targets, null, isDub, year)?.episodes } },
-                    { warmSource("AniLight", key, isDub) { resolveAniLight(aniId, titles, targets, null, isDub, year)?.episodes } },
-                    { if (aniId > 0) RaghavAniChan().warm() }
-                ))
+            RaghavPerf.inBackground {
+                delay(750)
+                val warmWebViews = RaghavPerf.allowsWebViewWarmup()
+                if (warmWebViews) {
+                    launch {
+                        try { RaghavSenshiVhost.warmup() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                    }
+                }
+                for (isDub in listOf(false, true)) {
+                    if (!isActive) return@inBackground
+                    val tasks = mutableListOf<suspend () -> Unit>(
+                        { warmSource("AniWaves", key, isDub) { resolveAniWaves(titles, targets, null, isDub)?.episodes } },
+                        { warmSource("2DHive", key, isDub) { resolveTwoDHive(titles, targets, null, isDub, year)?.episodes } },
+                        { warmSource("AniKoto", key, isDub) { resolveAniKoto(titles, targets, null, isDub, year)?.episodes } },
+                        { warmSource("GoTaku", key, isDub) { resolveGoTaku(titles, targets, null, isDub, year)?.episodes } },
+                        { warmSource("Xanime", key, isDub) { resolveXanime(titles, targets, null, isDub, year)?.episodes } },
+                        { warmSource("Senshi", key, isDub) { resolveSenshi(titles, targets, null, isDub, year)?.episodes } },
+                        { warmSource("AniSuge", key, isDub) { resolveAniSuge(titles, targets, null, isDub, year)?.episodes } },
+                        { warmSource("AniLight", key, isDub) { resolveAniLight(aniId, titles, targets, null, isDub, year)?.episodes } }
+                    )
+                    if (aniId > 0) {
+                        tasks.add { warmSource("AniNami", key, isDub) { resolveAniNami(aniId, null, isDub)?.episodes } }
+                        if (warmWebViews) tasks.add { RaghavAniChan().warm() }
+                    }
+                    RaghavPerf.runLimitedAsync(RaghavPerf.prefetchConcurrency(), tasks)
+                }
             }
         }
     }

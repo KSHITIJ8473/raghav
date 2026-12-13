@@ -43,12 +43,6 @@ private const val CHAD_HOST = "https://chad.anidap.lol"
 
 private const val CF_TRIGGER_URL = "$CHAD_HOST/rest/api/servers?id=one-piece-p8k27&epNum=1"
 
-private val BLOCK_PHRASES = listOf(
-    "bot_detected", "missing_ua", "access denied", "forbidden",
-    "rate_limit", "blocked", "just a moment", "checking your browser",
-    "cloudflare", "challenge-platform", "enable javascript"
-)
-
 private object AnidapCFStore {
     private const val PREFS_NAME = "AnidapCFBypass"
     private const val KEY_COOKIES = "cf_cookies"
@@ -110,14 +104,35 @@ private object AnidapCFStore {
     fun hasValidCookies(): Boolean = getCookies() != null
 }
 
+private val CHALLENGE_MARKERS = listOf(
+    "just a moment", "challenge-platform", "cf_chl", "cf-chl", "attention required",
+    "checking your browser", "enable javascript", "cf-turnstile", "cf-mitigated"
+)
+
+private val JSON_ERROR_BODY = Regex("""^\s*\{[^}]*"error""")
+
 fun isAnidapBlocked(response: NiceResponse): Boolean {
     if (response.code != 403 && response.code != 503) return false
-    val body = response.text.lowercase()
+    val body = response.text
+    val lower = body.lowercase()
+    if (JSON_ERROR_BODY.containsMatchIn(body) && !lower.contains("<html")) return false
+    if (response.headers["cf-mitigated"]?.lowercase()?.contains("challenge") == true) return true
+    return CHALLENGE_MARKERS.any { lower.contains(it) }
+}
 
-    if (response.text.length < 200) {
-        return BLOCK_PHRASES.any { body.contains(it) } || body.contains("error")
-    }
-    return BLOCK_PHRASES.any { body.contains(it) }
+private const val BYPASS_COOLDOWN_MS = 15000L
+private const val BYPASS_FAIL_MUTE_MS = 60000L
+
+@Volatile
+private var nextBypassAt = 0L
+
+private fun bypassAllowed(): Boolean {
+    if (RaghavPerf.isBackgroundWork()) return false
+    return System.currentTimeMillis() >= nextBypassAt
+}
+
+private fun markBypassAttempt(success: Boolean) {
+    nextBypassAt = System.currentTimeMillis() + if (success) BYPASS_COOLDOWN_MS else BYPASS_FAIL_MUTE_MS
 }
 
 private val cfBypassMutex = Mutex()
@@ -443,8 +458,11 @@ suspend fun cfAppGetAnidap(
             if (!isAnidapBlocked(response)) return response
         }
 
+        if (!bypassAllowed()) return@withLock
+
         AnidapCFStore.clear()
         val bypassSuccess = showCFBypassDialogAndWait()
+        markBypassAttempt(bypassSuccess)
 
         if (!bypassSuccess) {
             return@withLock

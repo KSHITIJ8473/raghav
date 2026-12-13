@@ -40,8 +40,8 @@ import kotlin.coroutines.resume
 
 private val cfBlockerPhrases = listOf(
     "just a moment", "checking your browser", "ddos-guard",
-    "attention required", "verify you are human", "cloudflare",
-    "challenge-platform", "enable javascript", "turnstile"
+    "attention required", "verify you are human", "challenge-platform",
+    "enable javascript", "cf-turnstile", "cf_chl", "cf-chl"
 )
 
 private const val COOKIE_TTL_MS = 45 * 60 * 1000L
@@ -92,10 +92,30 @@ private object SenshiCookieStore {
     }
 }
 
+private val JSON_ERROR_BODY = Regex("""^\s*\{[^}]*"error""")
+
 private fun isSenshiCloudflareBlocked(response: NiceResponse): Boolean {
     if (response.code != 403 && response.code != 503) return false
-    val body = response.text.lowercase()
-    return cfBlockerPhrases.any { body.contains(it) }
+    val body = response.text
+    val lower = body.lowercase()
+    if (JSON_ERROR_BODY.containsMatchIn(body) && !lower.contains("<html")) return false
+    if (response.headers["cf-mitigated"]?.lowercase()?.contains("challenge") == true) return true
+    return cfBlockerPhrases.any { lower.contains(it) }
+}
+
+private const val BYPASS_COOLDOWN_MS = 15000L
+private const val BYPASS_FAIL_MUTE_MS = 60000L
+
+@Volatile
+private var nextBypassAt = 0L
+
+private fun bypassAllowed(): Boolean {
+    if (RaghavPerf.isBackgroundWork()) return false
+    return System.currentTimeMillis() >= nextBypassAt
+}
+
+private fun markBypassAttempt(success: Boolean) {
+    nextBypassAt = System.currentTimeMillis() + if (success) BYPASS_COOLDOWN_MS else BYPASS_FAIL_MUTE_MS
 }
 
 private fun hostOf(url: String): String = try {
@@ -382,7 +402,11 @@ internal suspend fun cfGet(
             SenshiCookieStore.clear(host)
         }
 
-        if (!showBypassDialogAndWait(url)) {
+        if (!bypassAllowed()) return@withLock
+
+        val solved = showBypassDialogAndWait(url)
+        markBypassAttempt(solved)
+        if (!solved) {
             return@withLock
         }
 
@@ -416,7 +440,11 @@ internal suspend fun cfPost(
             SenshiCookieStore.clear(host)
         }
 
-        if (!showBypassDialogAndWait(url)) {
+        if (!bypassAllowed()) return@withLock
+
+        val solved = showBypassDialogAndWait(url)
+        markBypassAttempt(solved)
+        if (!solved) {
             return@withLock
         }
 

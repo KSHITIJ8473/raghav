@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 object RaghavPerf {
 
@@ -44,8 +45,6 @@ object RaghavPerf {
     }
 
     private const val USER_CONCURRENCY_KEY = "raghavanime_source_concurrency"
-
-    // 0 follows the device profile, anything in 6..40 is a manual override
     fun setUserConcurrency(value: Int) {
         try {
             setKey(USER_CONCURRENCY_KEY, value.coerceIn(0, 40))
@@ -60,15 +59,32 @@ object RaghavPerf {
         }
         return if (saved in 6..40) saved else null
     }
-
-    // every source gets a slot of its own so none of them sit behind slower ones
-    fun sourceConcurrency(): Int = userConcurrency() ?: 16
+    fun sourceConcurrency(): Int = userConcurrency() ?: when (profile()) {
+        DeviceProfile.LOW_END -> 6
+        DeviceProfile.MID_RANGE -> 10
+        DeviceProfile.HIGH_END -> 16
+    }
 
     fun prefetchConcurrency(): Int = when (profile()) {
-        DeviceProfile.LOW_END -> 4
-        DeviceProfile.MID_RANGE -> 6
-        DeviceProfile.HIGH_END -> 8
+        DeviceProfile.LOW_END -> 2
+        DeviceProfile.MID_RANGE -> 4
+        DeviceProfile.HIGH_END -> 6
     }
+
+    private val backgroundDepth = AtomicInteger()
+
+    fun isBackgroundWork(): Boolean = backgroundDepth.get() > 0
+
+    suspend fun <T> inBackground(block: suspend () -> T): T {
+        backgroundDepth.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            backgroundDepth.decrementAndGet()
+        }
+    }
+
+    fun allowsWebViewWarmup(): Boolean = profile() != DeviceProfile.LOW_END
 
     suspend fun runLimitedAsync(concurrency: Int, tasks: List<suspend () -> Unit>) {
         if (tasks.isEmpty()) return
@@ -91,8 +107,6 @@ object RaghavPerf {
             }.awaitAll()
         }
     }
-
-    // a single webview at a time on weak hardware, two keep a queue moving elsewhere
     private val webViewGate by lazy {
         Semaphore(if (profile() == DeviceProfile.LOW_END) 1 else 2)
     }

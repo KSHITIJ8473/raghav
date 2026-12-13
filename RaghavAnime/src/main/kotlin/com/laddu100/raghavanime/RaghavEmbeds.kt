@@ -1,7 +1,6 @@
 package com.laddu100.raghavanime
 
 import com.lagradost.cloudstream3.SubtitleFile
-import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -110,25 +109,15 @@ object RaghavEmbeds {
     ): Boolean {
         val id = flixEmbedId.find(embedUrl)?.groupValues?.get(1) ?: return false
         val variant = flixVariant.find(embedUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-        val track = if (audio == "dub") "english" else "native"
-        val url = FlixProxy.register(id, variant, track) ?: return false
-        val page = FlixCloud.embed(id, variant)
+        val waitMs = if (variant == 3) 30000L else 12000L
+        val file = FlixDownload.resolve(id, variant, waitMs) ?: return false
+        val name = if (variant == 3) "$label (Hardsub)" else label
         callback.invoke(
-            newExtractorLink(sourceTag, label, url, type = ExtractorLinkType.M3U8) {
-                page?.quality?.let { this.quality = it }
+            newExtractorLink(sourceTag, name + (file.size?.let { " ($it)" } ?: ""), file.url, type = ExtractorLinkType.VIDEO) {
+                file.quality?.let { this.quality = it }
+                this.headers = file.headers
             }
         )
-        page?.subtitles
-            ?.filter { it.format.lowercase() in setOf("ass", "ssa", "srt", "vtt") && !it.language.contains("Forced", ignoreCase = true) }
-            ?.sortedByDescending { it.isDefault }
-            ?.take(12)
-            ?.forEach {
-                subtitleCallback.invoke(
-                    newSubtitleFile(it.language, it.url) {
-                        headers = FlixCloud.HEADERS
-                    }
-                )
-            }
         return true
     }
 

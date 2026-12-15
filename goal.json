@@ -1,10 +1,10 @@
 {
-    "month": "2026-11",
-    "monthName": "November 2026",
+    "month": "2026-12",
+    "monthName": "December 2026",
     "targetAmount": 40,
-    "currentAmount": 31.71,
+    "currentAmount": 0.11,
     "currency": "$",
     "updatedAt": "2026-11-02",
-    "lastDonor": "AKASH VERMA",
-    "lastDonation": "₹20"
+    "lastDonor": "YOGESH SUNIL",
+    "lastDonation": "₹10"
 }

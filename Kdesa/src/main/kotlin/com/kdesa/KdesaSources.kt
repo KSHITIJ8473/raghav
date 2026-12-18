@@ -194,10 +194,16 @@ class KdesaSources(private val parent: String) {
                     "season" to season,
                     "episode" to episode
                 ),
-                headers = browserHeaders("$parent/${if (type == "tv") "tv" else "movie"}/$tmdbId"),
+                headers = browserHeaders("$parent/${if (type == "tv") "tv" else "movie"}/$tmdbId") +
+                    mapOf("Content-Type" to "application/json", "Origin" to parent),
                 timeout = 30L
             )
-            if (response.code == 200) parseJson<TokenResp>(response.text).token else null
+            if (response.code == 200) {
+                parseJson<TokenResp>(response.text).token
+            } else {
+                Log.d(TAG, "token http ${response.code}")
+                null
+            }
         } catch (e: Exception) {
             Log.d(TAG, "token: ${e.message}")
             null
@@ -258,7 +264,10 @@ class KdesaSources(private val parent: String) {
                 null
             }
         }
-        if (response == null || response.code != 200) return ProviderResult()
+        if (response == null || response.code != 200) {
+            Log.d(TAG, "$provider http ${response?.code ?: "failed"}")
+            return ProviderResult()
+        }
 
         val parsed = try {
             parseJson<SourceResp>(response.text)
@@ -372,7 +381,8 @@ class KdesaSources(private val parent: String) {
 
         val seenLinks = mutableSetOf<String>()
         val seenSubtitles = mutableSetOf<String>()
-        var emitted = false
+        var linkCount = 0
+        var subtitleCount = 0
 
         for (stream in streams) {
             if (!seenLinks.add(stream.url)) continue
@@ -386,7 +396,7 @@ class KdesaSources(private val parent: String) {
                     this.quality = stream.quality
                 }
             )
-            emitted = true
+            linkCount++
         }
 
         for (track in subtitleTracks) {
@@ -401,9 +411,11 @@ class KdesaSources(private val parent: String) {
                     )
                 }
             )
+            subtitleCount++
         }
 
-        return emitted
+        Log.d(TAG, "resolved $linkCount links, $subtitleCount subtitles")
+        return linkCount > 0
     }
 
     suspend fun resolveMovie(

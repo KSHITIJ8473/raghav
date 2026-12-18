@@ -19,17 +19,6 @@ private const val TAG = "Kdesa"
 private const val TMDB_IMG = "https://image.tmdb.org/t/p/w500"
 private const val TMDB_BACK = "https://image.tmdb.org/t/p/original"
 
-private const val UA =
-    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36"
-
-private fun siteHeaders(referer: String): Map<String, String> {
-    return mapOf(
-        "Accept" to "*/*",
-        "User-Agent" to UA,
-        "Referer" to referer
-    )
-}
-
 @JsonIgnoreProperties(ignoreUnknown = true)
 private data class DiscoverItem(
     @JsonProperty("id") val id: Int? = null,
@@ -103,13 +92,10 @@ private suspend fun fetchEpisodesIndex(tmdbId: Int, season: Int): EpisodesResp? 
         )
         parseJson<EpisodesResp>(response.text)
     } catch (e: Exception) {
-        Log.d(TAG, "episode index: ${e.message}")
         null
     }
 }
 
-// the detail json is embedded in the rsc flight stream, a brace scan is the
-// only way to cut it out without pulling in a full rsc parser
 private fun extractDetailJson(rsc: String): String? {
     val key = "\"detail\":"
     val keyAt = rsc.indexOf(key)
@@ -188,8 +174,6 @@ class KdesaProvider : MainAPI() {
         }
     }
 
-    // entries may arrive from sync with an older domain in front of the
-    // payload, only the segment after the last slash matters
     private fun payloadParts(raw: String): List<String> {
         val parts = raw.split("|")
         if (parts.isEmpty()) return emptyList()
@@ -204,13 +188,12 @@ class KdesaProvider : MainAPI() {
         return try {
             val response = app.get(
                 "$mainUrl/api/discover?page=$page&type=$type$genreParam",
-                headers = siteHeaders("$mainUrl/"),
+                headers = browserHeaders("$mainUrl/"),
                 timeout = 30L
             )
             val items = parseJson<DiscoverResp>(response.text).items.orEmpty()
             newHomePageResponse(request.name, items.mapNotNull { it.toSearch() }, items.isNotEmpty())
         } catch (e: Exception) {
-            Log.d(TAG, "main page: ${e.message}")
             newHomePageResponse(request.name, emptyList())
         }
     }
@@ -222,12 +205,11 @@ class KdesaProvider : MainAPI() {
             val encoded = URLEncoder.encode(query, "UTF-8")
             val response = app.get(
                 "$mainUrl/api/search?v=5&q=$encoded",
-                headers = siteHeaders("$mainUrl/"),
+                headers = browserHeaders("$mainUrl/"),
                 timeout = 30L
             )
             parseJson<SearchResp>(response.text).results.orEmpty().mapNotNull { it.toSearch() }
         } catch (e: Exception) {
-            Log.d(TAG, "search: ${e.message}")
             emptyList()
         }
     }
@@ -236,17 +218,11 @@ class KdesaProvider : MainAPI() {
         return try {
             val response = app.get(
                 "$mainUrl/$type/$id?_rsc=kdesa",
-                headers = mapOf(
-                    "Accept" to "*/*",
-                    "User-Agent" to UA,
-                    "RSC" to "1",
-                    "Referer" to "$mainUrl/"
-                ),
+                headers = browserHeaders("$mainUrl/") + mapOf("RSC" to "1"),
                 timeout = 30L
             )
             extractDetailJson(response.text)?.let { parseJson<DetailJson>(it) }
         } catch (e: Exception) {
-            Log.d(TAG, "detail: ${e.message}")
             null
         }
     }
@@ -275,8 +251,6 @@ class KdesaProvider : MainAPI() {
             }
         if (seasons.isEmpty()) return numberedEpisodes(tmdbId, title, detail.seasons.orEmpty())
 
-        // long running shows carry dozens of seasons, fetching them one by
-        // one kept the episode list loading for half a minute
         val grouped = coroutineScope {
             val gate = Semaphore(6)
             seasons.toSortedMap().map { (season, count) ->

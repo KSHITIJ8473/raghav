@@ -12,7 +12,12 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Locale
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 private const val TAG = "Kdesa"
 
@@ -20,22 +25,28 @@ internal const val EMBED = "https://embed.vidrift.net"
 internal const val EMBED_PLAY = "https://embed.vidrift.net/embed2/play"
 internal const val MEDIA_REFERER = "https://embed.vidrift.net/"
 
-private const val UA =
-    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36"
+internal const val UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 
-// cloudflare in front of the embed host hard-blocks clients that send no
-// fetch metadata, and the block page is not a solvable challenge
-internal fun embedHeaders(referer: String = EMBED_PLAY): Map<String, String> {
-    return mapOf(
-        "Accept" to "*/*",
-        "User-Agent" to UA,
-        "Accept-Language" to "en-US,en;q=0.7",
-        "Referer" to referer,
-        "sec-fetch-site" to "same-origin",
-        "sec-fetch-mode" to "cors",
-        "sec-fetch-dest" to "empty"
-    )
-}
+private val clientHints = mapOf(
+    "sec-ch-ua" to "\"Brave\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+    "sec-ch-ua-mobile" to "?0",
+    "sec-ch-ua-platform" to "\"Windows\"",
+    "sec-gpc" to "1",
+    "priority" to "u=1, i",
+    "Accept-Language" to "en-US,en;q=0.7"
+)
+
+internal fun browserHeaders(referer: String): Map<String, String> = mapOf(
+    "Accept" to "*/*",
+    "User-Agent" to UA,
+    "Referer" to referer,
+    "sec-fetch-site" to "same-origin",
+    "sec-fetch-mode" to "cors",
+    "sec-fetch-dest" to "empty"
+) + clientHints
+
+internal fun embedHeaders(referer: String = EMBED_PLAY): Map<String, String> = browserHeaders(referer)
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 private data class TokenResp(val token: String? = null)
@@ -64,6 +75,7 @@ private data class OrionStream(
 @JsonIgnoreProperties(ignoreUnknown = true)
 private data class BootMeta(
     @JsonProperty("bigbangUrl") val bigbangUrl: String? = null,
+    @JsonProperty("bigbangFallback") val bigbangFallback: String? = null,
     @JsonProperty("bigbangSubtitles") val bigbangSubtitles: List<SubTrack>? = null,
     @JsonProperty("evionUrl") val evionUrl: String? = null,
     @JsonProperty("vexonUrl") val vexonUrl: String? = null,
@@ -89,7 +101,8 @@ private data class ProviderStream(
     @JsonProperty("proxyUrl") val proxyUrl: String? = null,
     val type: String? = null,
     val provider: String? = null,
-    val name: String? = null
+    val name: String? = null,
+    val label: String? = null
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -100,7 +113,18 @@ private data class SourceResp(
     val subtitles: List<SubTrack>? = null
 )
 
-// the embed serialises missing values as the string "None"
+private data class StreamRef(
+    val label: String,
+    val url: String,
+    val quality: Int,
+    val type: ExtractorLinkType
+)
+
+private data class ProviderResult(
+    val streams: List<StreamRef> = emptyList(),
+    val subtitles: List<SubTrack> = emptyList()
+)
+
 private fun playableUrl(raw: String?): String? {
     val url = raw?.takeIf { it.isNotBlank() && it != "None" } ?: return null
     return if (url.startsWith("http")) url else EMBED + url
@@ -125,105 +149,82 @@ private fun qualityFromLabel(label: String?): Int {
     }
 }
 
-// vela hands out one playlist per resolution with the ladder in the path
 private fun qualityFromUrl(url: String): Int {
     val match = Regex("[/\\-._]s?(2160|1440|1080|720|576|480|360)p([/\\-._]|$)").find(url)
     return match?.groupValues?.get(1)?.toIntOrNull()?.let { qualityFromHeight(it) }
         ?: Qualities.Unknown.value
 }
 
-// the boot sends anime as a provider list for anime titles and as a plain
-// boolean false for everything else
 private fun animeProviders(meta: BootMeta): List<String> {
     val node = meta.anime ?: return emptyList()
     if (!node.isArray) return emptyList()
     return node.mapNotNull { it.asText("").takeIf { s -> s.isNotBlank() && s != "None" } }
 }
 
+private fun languageTag(raw: String?): String? {
+    val tag = raw?.trim()?.replace('_', '-')?.takeIf { it.isNotBlank() } ?: return null
+    val language = Locale.forLanguageTag(tag).language
+    return language.takeIf { it.isNotBlank() }
+}
+
+private fun displayLabel(label: String?, lang: String?): String {
+    val raw = label?.trim().orEmpty()
+    val first = raw.substringBefore('\u00b7').trim()
+    val mapped = if (Regex("^[a-z]{2,3}(-[a-zA-Z0-9]{2,8})?$").matches(first)) {
+        Locale.forLanguageTag(first.replace('_', '-')).displayLanguage
+            .takeIf { it.isNotBlank() && !it.equals(first, true) }
+    } else {
+        null
+    }
+    val base = if (mapped != null) mapped + raw.removePrefix(first) else raw
+    return base.ifBlank { languageTag(lang)?.let { Locale.forLanguageTag(it).displayLanguage } ?: "Subtitle" }
+}
+
 class KdesaSources(private val parent: String) {
 
     private val parentHost = parent.removePrefix("https://").removePrefix("http://").trimEnd('/')
-    private val seenUrls = ConcurrentHashMap<String, Boolean>()
-
-    private suspend fun pushLink(
-        label: String,
-        url: String,
-        quality: Int,
-        type: ExtractorLinkType,
-        callback: (ExtractorLink) -> Unit
-    ) {
-        callback.invoke(
-            newExtractorLink(source = "KDesa", name = label, url = url, type = type) {
-                this.referer = MEDIA_REFERER
-                this.headers = mapOf(
-                    "User-Agent" to UA,
-                    "Referer" to MEDIA_REFERER
-                )
-                this.quality = quality
-            }
-        )
-    }
-
-    private suspend fun pushSubtitle(track: SubTrack, subtitleCallback: (SubtitleFile) -> Unit) {
-        val url = playableUrl(track.url) ?: return
-        val label = track.label?.takeIf { it.isNotBlank() }
-            ?: track.lang?.takeIf { it.isNotBlank() }
-            ?: "Subtitle"
-        subtitleCallback.invoke(
-            newSubtitleFile(label, url) {
-                this.lang = track.lang?.takeIf { it.isNotBlank() } ?: "en"
-                this.headers = mapOf(
-                    "User-Agent" to UA,
-                    "Referer" to MEDIA_REFERER
-                )
-            }
-        )
-    }
-
-    private suspend fun pushOrionSubtitles(
-        listUrl: String?,
-        subtitleCallback: (SubtitleFile) -> Unit
-    ) {
-        val url = playableUrl(listUrl) ?: return
-        val response = try {
-            app.get(url, headers = embedHeaders())
-        } catch (e: Exception) {
-            Log.d(TAG, "orion subtitles: ${e.message}")
-            return
-        }
-        try {
-            parseJson<SubtitleListResp>(response.text).tracks.orEmpty().forEach {
-                pushSubtitle(it, subtitleCallback)
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "orion subtitles: ${e.message}")
-        }
-    }
-
-    private fun orionQuality(stream: OrionStream): Int {
-        val height = stream.rungs.orEmpty().mapNotNull { it.height }.maxOrNull()
-            ?: return Qualities.Unknown.value
-        return qualityFromHeight(height)
-    }
 
     private suspend fun fetchToken(type: String, tmdbId: Int, season: Int, episode: Int): String? {
         return try {
-            val body = """{"tmdbId":$tmdbId,"type":"$type","season":$season,"episode":$episode}"""
             val response = app.post(
                 "$parent/api/playback-token",
-                json = body,
-                headers = mapOf(
-                    "Accept" to "*/*",
-                    "User-Agent" to UA,
-                    "Content-Type" to "application/json",
-                    "Origin" to parent,
-                    "Referer" to "$parent/${if (type == "tv") "tv" else "movie"}/$tmdbId"
+                json = mapOf(
+                    "tmdbId" to tmdbId,
+                    "type" to type,
+                    "season" to season,
+                    "episode" to episode
                 ),
+                headers = browserHeaders("$parent/${if (type == "tv") "tv" else "movie"}/$tmdbId"),
                 timeout = 30L
             )
-            if (response.code != 200) null else parseJson<TokenResp>(response.text).token
+            if (response.code == 200) parseJson<TokenResp>(response.text).token else null
         } catch (e: Exception) {
-            Log.d(TAG, "playback token: ${e.message}")
+            Log.d(TAG, "token: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchBoot(
+        type: String,
+        tmdbId: Int,
+        season: Int,
+        episode: Int,
+        token: String
+    ): BootResp? {
+        val path = if (type == "tv") {
+            "/api/boot/tv/$tmdbId/$season/$episode?type=tv&id=$tmdbId&season=$season&episode=$episode&source=0&shell=1&token=$token"
+        } else {
+            "/api/boot/movie/$tmdbId?type=movie&id=$tmdbId&source=0&shell=1&token=$token"
+        }
+        return try {
+            val response = app.get(
+                EMBED + path,
+                headers = embedHeaders() + mapOf("x-embed-parent" to parent),
+                timeout = 30L
+            )
+            if (response.code == 200) parseJson<BootResp>(response.text) else null
+        } catch (e: Exception) {
+            Log.d(TAG, "boot: ${e.message}")
             null
         }
     }
@@ -236,47 +237,42 @@ class KdesaSources(private val parent: String) {
         }
     }
 
-    // the site expects one call per provider, the player walks the same
-    // cascade: anime mirrors first when flagged, then vela to lyra
-    private fun providerCascade(meta: BootMeta): List<String> {
-        val cascade = animeProviders(meta).toMutableList()
-        if (meta.orionStreams.isNullOrEmpty()) cascade.add("orion")
-        cascade.addAll(listOf("vela", "titan", "atlas", "lyra"))
-        return cascade
-    }
-
     private suspend fun fetchProvider(
         provider: String,
         type: String,
         tmdbId: Int,
         season: Int,
         episode: Int,
-        token: String,
-        subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
-    ): Boolean {
+        token: String
+    ): ProviderResult {
         val path = "${sourcePath(type, tmdbId, season, episode)}?token=$token&provider=$provider&parent=$parentHost"
-        val response = try {
+        var response = try {
             app.get(EMBED + path, headers = embedHeaders(), timeout = 30L)
         } catch (e: Exception) {
-            Log.d(TAG, "source $provider: ${e.message}")
-            return false
+            null
         }
-        if (response.code != 200) return false
+        if ((response == null || response.code != 200) && provider == "orion") {
+            response = try {
+                app.get("$EMBED$path&low=1", headers = embedHeaders(), timeout = 30L)
+            } catch (e: Exception) {
+                null
+            }
+        }
+        if (response == null || response.code != 200) return ProviderResult()
+
         val parsed = try {
             parseJson<SourceResp>(response.text)
         } catch (e: Exception) {
-            Log.d(TAG, "source $provider: ${e.message}")
-            return false
+            return ProviderResult()
         }
         val providerName = parsed.provider?.takeIf { it.isNotBlank() } ?: provider
         val maxRes = parsed.maxRes ?: 0
-        parsed.streams.orEmpty().forEach { stream ->
-            val url = playableUrl(stream.url) ?: playableUrl(stream.proxyUrl) ?: return@forEach
-            if (seenUrls.putIfAbsent(url, true) != null) return@forEach
-            val label = stream.name?.takeIf { it.isNotBlank() }
-                ?: stream.provider?.takeIf { it.isNotBlank() }
-                ?: providerName
+        val streams = parsed.streams.orEmpty().mapNotNull { stream ->
+            val url = playableUrl(stream.url) ?: playableUrl(stream.proxyUrl) ?: return@mapNotNull null
+            val display = stream.provider?.takeIf { it.isNotBlank() } ?: providerName
+            val trackName = stream.name?.takeIf { it.isNotBlank() }
+            val label = stream.label?.takeIf { it.isNotBlank() }
+                ?: if (trackName != null) "$display \u00b7 $trackName" else display
             val quality = qualityFromUrl(url)
                 .takeIf { it != Qualities.Unknown.value }
                 ?: qualityFromHeight(maxRes).takeIf { it != Qualities.Unknown.value }
@@ -286,10 +282,25 @@ class KdesaSources(private val parent: String) {
             } else {
                 ExtractorLinkType.M3U8
             }
-            pushLink(label, url, quality, linkType, callback)
+            StreamRef(label, url, quality, linkType)
         }
-        parsed.subtitles.orEmpty().forEach { pushSubtitle(it, subtitleCallback) }
-        return parsed.streams.orEmpty().isNotEmpty()
+        return ProviderResult(streams, parsed.subtitles.orEmpty())
+    }
+
+    private suspend fun fetchProviderSubtitles(listUrl: String?): List<SubTrack> {
+        val url = playableUrl(listUrl) ?: return emptyList()
+        return try {
+            val response = app.get(url, headers = embedHeaders())
+            parseJson<SubtitleListResp>(response.text).tracks.orEmpty()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun providerList(meta: BootMeta): List<String> {
+        val cascade = animeProviders(meta).toMutableList()
+        cascade.addAll(listOf("lyra", "polaris", "orion", "vela", "titan", "atlas", "bigbang"))
+        return cascade.distinct()
     }
 
     private suspend fun resolve(
@@ -303,71 +314,96 @@ class KdesaSources(private val parent: String) {
         val seasonNum = season ?: 1
         val episodeNum = episode ?: 1
         val token = fetchToken(type, tmdbId, seasonNum, episodeNum) ?: return false
-
-        val bootPath = if (type == "tv") {
-            "/api/boot/tv/$tmdbId/$seasonNum/$episodeNum?type=tv&id=$tmdbId&season=$seasonNum&episode=$episodeNum&source=0&shell=1&token=$token"
-        } else {
-            "/api/boot/movie/$tmdbId?type=movie&id=$tmdbId&source=0&shell=1&token=$token"
-        }
-        val bootResponse = try {
-            app.get(
-                EMBED + bootPath,
-                headers = embedHeaders() + mapOf("x-embed-parent" to parent),
-                timeout = 30L
-            )
-        } catch (e: Exception) {
-            Log.d(TAG, "boot: ${e.message}")
-            return false
-        }
-        if (bootResponse.code != 200) return false
-        val boot = try {
-            parseJson<BootResp>(bootResponse.text)
-        } catch (e: Exception) {
-            Log.d(TAG, "boot: ${e.message}")
-            return false
-        }
+        val boot = fetchBoot(type, tmdbId, seasonNum, episodeNum, token) ?: return false
         val meta = boot.meta ?: return false
-        val emitted = mutableSetOf<String>()
 
-        playableUrl(meta.bigbangUrl)?.let {
-            pushLink("BigBang", it, Qualities.Unknown.value, ExtractorLinkType.M3U8, callback)
-            emitted.add("bigbang")
+        val streams = mutableListOf<StreamRef>()
+        val subtitleTracks = mutableListOf<SubTrack>()
+
+        fun addStream(label: String, rawUrl: String?, type: ExtractorLinkType = ExtractorLinkType.M3U8) {
+            val url = playableUrl(rawUrl) ?: return
+            streams.add(StreamRef(label, url, qualityFromUrl(url), type))
         }
-        playableUrl(meta.vexonUrl)?.let {
-            pushLink("Vexon", it, Qualities.Unknown.value, ExtractorLinkType.M3U8, callback)
-            emitted.add("vexon")
-        }
-        playableUrl(meta.evionUrl)?.let {
-            pushLink("Evion", it, Qualities.Unknown.value, ExtractorLinkType.M3U8, callback)
-            emitted.add("evion")
-        }
-        playableUrl(meta.selfhostUrl)?.let { url ->
-            val isMp4 = meta.selfhostKind?.contains("mp4", ignoreCase = true) == true
-            val linkType = if (isMp4) ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8
-            pushLink("Selfhost", url, Qualities.Unknown.value, linkType, callback)
-            emitted.add("selfhost")
-        }
+
+        addStream("BigBang 1", meta.bigbangUrl)
+        addStream("BigBang 2", meta.bigbangFallback)
+        addStream("Vexon", meta.vexonUrl)
+        addStream("Evion", meta.evionUrl)
+        addStream(
+            "Selfhost",
+            meta.selfhostUrl,
+            if (meta.selfhostKind?.contains("mp4", true) == true) ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8
+        )
+
         meta.orionStreams.orEmpty().forEach { stream ->
             val url = playableUrl(stream.url) ?: playableUrl(stream.proxyUrl) ?: return@forEach
-            if (seenUrls.putIfAbsent(url, true) != null) return@forEach
             val label = stream.name?.takeIf { it.isNotBlank() } ?: "Orion"
-            pushLink(label, url, orionQuality(stream), ExtractorLinkType.M3U8, callback)
-            emitted.add("orion")
+            val height = stream.rungs.orEmpty().mapNotNull { it.height }.maxOrNull() ?: 0
+            streams.add(
+                StreamRef(
+                    label,
+                    url,
+                    qualityFromHeight(height).takeIf { it != Qualities.Unknown.value } ?: qualityFromUrl(url),
+                    ExtractorLinkType.M3U8
+                )
+            )
             if (boot.shell?.subtitles.isNullOrEmpty()) {
-                pushOrionSubtitles(stream.subtitleListUrl, subtitleCallback)
+                subtitleTracks.addAll(fetchProviderSubtitles(stream.subtitleListUrl))
             }
         }
 
-        meta.bigbangSubtitles.orEmpty().forEach { pushSubtitle(it, subtitleCallback) }
-        boot.shell?.subtitles.orEmpty().forEach { pushSubtitle(it, subtitleCallback) }
+        meta.bigbangSubtitles.orEmpty().let { subtitleTracks.addAll(it) }
+        boot.shell?.subtitles.orEmpty().let { subtitleTracks.addAll(it) }
 
-        providerCascade(meta).forEach { provider ->
-            if (fetchProvider(provider, type, tmdbId, seasonNum, episodeNum, token, subtitleCallback, callback)) {
-                emitted.add(provider)
-            }
+        val providerResults = coroutineScope {
+            val gate = Semaphore(3)
+            providerList(meta).map { provider ->
+                async {
+                    gate.withPermit {
+                        fetchProvider(provider, type, tmdbId, seasonNum, episodeNum, token)
+                    }
+                }
+            }.awaitAll()
+        }
+        providerResults.forEach {
+            streams.addAll(it.streams)
+            subtitleTracks.addAll(it.subtitles)
         }
 
-        return emitted.isNotEmpty()
+        val seenLinks = mutableSetOf<String>()
+        val seenSubtitles = mutableSetOf<String>()
+        var emitted = false
+
+        for (stream in streams) {
+            if (!seenLinks.add(stream.url)) continue
+            callback.invoke(
+                newExtractorLink(source = "KDesa", name = stream.label, url = stream.url, type = stream.type) {
+                    this.referer = MEDIA_REFERER
+                    this.headers = mapOf(
+                        "User-Agent" to UA,
+                        "Referer" to MEDIA_REFERER
+                    )
+                    this.quality = stream.quality
+                }
+            )
+            emitted = true
+        }
+
+        for (track in subtitleTracks) {
+            val url = playableUrl(track.url) ?: continue
+            if (!seenSubtitles.add(url)) continue
+            subtitleCallback.invoke(
+                newSubtitleFile(displayLabel(track.label, track.lang), url) {
+                    languageTag(track.lang)?.let { this.lang = it }
+                    this.headers = mapOf(
+                        "User-Agent" to UA,
+                        "Referer" to MEDIA_REFERER
+                    )
+                }
+            )
+        }
+
+        return emitted
     }
 
     suspend fun resolveMovie(

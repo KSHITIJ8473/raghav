@@ -389,10 +389,7 @@ class KdesaSources(private val parent: String) {
             callback.invoke(
                 newExtractorLink(source = "KDesa", name = stream.label, url = stream.url, type = stream.type) {
                     this.referer = MEDIA_REFERER
-                    this.headers = mapOf(
-                        "User-Agent" to UA,
-                        "Referer" to MEDIA_REFERER
-                    )
+                    this.headers = browserHeaders(MEDIA_REFERER)
                     this.quality = stream.quality
                 }
             )
@@ -405,10 +402,7 @@ class KdesaSources(private val parent: String) {
             subtitleCallback.invoke(
                 newSubtitleFile(displayLabel(track.label, track.lang), url) {
                     languageTag(track.lang)?.let { this.lang = it }
-                    this.headers = mapOf(
-                        "User-Agent" to UA,
-                        "Referer" to MEDIA_REFERER
-                    )
+                    this.headers = browserHeaders(MEDIA_REFERER)
                 }
             )
             subtitleCount++

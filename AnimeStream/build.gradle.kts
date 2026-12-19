@@ -1,4 +1,4 @@
-version = 1
+version = 2
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -13,3 +13,4 @@ cloudstream {
     language = "en"
     iconUrl = "https://anime.uniquestream.net/favicon.ico"
 }
+

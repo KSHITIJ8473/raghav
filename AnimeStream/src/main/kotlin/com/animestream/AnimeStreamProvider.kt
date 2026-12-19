@@ -9,7 +9,6 @@ import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import com.raghav.donation.DonationManager
 import java.net.URLEncoder
-import java.util.Locale
 
 private const val TAG = "AnimeStream"
 
@@ -175,11 +174,13 @@ class AnimeStreamProvider : MainAPI() {
         suspend fun emitVersion(version: JsonObject?, isOriginal: Boolean) {
             if (version == null) return
             val locale = version.str("locale") ?: "en-US"
+            AnimeStreamSources.register(listOf(locale))
+            if (!AnimeStreamSources.isEnabled(locale)) return
             val playlist = version.str("playlist")
             if (playlist != null) {
                 val master = runCatching { app.get(playlist, headers = mediaHeaders).text }.getOrNull()
                 val suffix = if (isOriginal) "Sub" else "Dub"
-                val label = "${languageName(locale)} $suffix"
+                val label = "${AnimeStreamSources.displayName(locale)} $suffix"
                 callback.invoke(
                     newExtractorLink("AnimeStream", label, StreamKeyFixer.fix(playlist, mediaId), type = ExtractorLinkType.M3U8) {
                         this.referer = "$mainUrl/"
@@ -195,7 +196,7 @@ class AnimeStreamProvider : MainAPI() {
                 val url = track.str("url") ?: return@forEach
                 if (!seenSubtitles.add(language)) return@forEach
                 subtitleCallback.invoke(
-                    newSubtitleFile(languageName(language), url) {
+                    newSubtitleFile(AnimeStreamSources.displayName(language), url) {
                         this.lang = language
                         this.headers = mediaHeaders
                     }
@@ -204,9 +205,10 @@ class AnimeStreamProvider : MainAPI() {
             version.get("hard_subs")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { element ->
                 val hard = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
                 val hardLocale = hard.str("locale") ?: return@forEach
+                if (!AnimeStreamSources.isEnabled(hardLocale)) return@forEach
                 val hardPlaylist = hard.str("playlist") ?: return@forEach
                 callback.invoke(
-                    newExtractorLink("AnimeStream", "${languageName(hardLocale)} Hardsub", StreamKeyFixer.fix(hardPlaylist, mediaId), type = ExtractorLinkType.M3U8) {
+                    newExtractorLink("AnimeStream", "${AnimeStreamSources.displayName(hardLocale)} Hardsub", StreamKeyFixer.fix(hardPlaylist, mediaId), type = ExtractorLinkType.M3U8) {
                         this.referer = "$mainUrl/"
                         this.headers = mediaHeaders
                     }
@@ -230,11 +232,6 @@ class AnimeStreamProvider : MainAPI() {
         Regex("""RESOLUTION=\d+x(\d+)""").findAll(master)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .maxOrNull() ?: Qualities.Unknown.value
-
-    private fun languageName(tag: String): String {
-        val locale = Locale.forLanguageTag(tag.replace('_', '-'))
-        return locale.getDisplayName(Locale.ENGLISH).ifBlank { tag }
-    }
 
     private suspend fun getAny(url: String): JsonElement? = runCatching {
         JsonParser.parseString(app.get(url, headers = apiHeaders).text)

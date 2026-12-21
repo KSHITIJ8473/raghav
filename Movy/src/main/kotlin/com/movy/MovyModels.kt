@@ -51,6 +51,7 @@ data class MovyTranslations(
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class MovyMovieDetails(
     @JsonProperty("title") val title: String? = null,
+    @JsonProperty("original_title") val originalTitle: String? = null,
     @JsonProperty("overview") val overview: String? = null,
     @JsonProperty("poster_path") val posterPath: String? = null,
     @JsonProperty("backdrop_path") val backdropPath: String? = null,
@@ -72,6 +73,7 @@ data class MovySeasonSummary(
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class MovyTvDetails(
     @JsonProperty("name") val name: String? = null,
+    @JsonProperty("original_name") val originalName: String? = null,
     @JsonProperty("overview") val overview: String? = null,
     @JsonProperty("poster_path") val posterPath: String? = null,
     @JsonProperty("backdrop_path") val backdropPath: String? = null,

@@ -10,11 +10,13 @@ object MovyApi {
     private const val TAG = "Movy"
 
     @Volatile
-    var MAIN_URL = "https://www.movy.sx"
+    var MAIN_URL = "https://www.racz.to"
         private set
 
     suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("movy")?.takeIf { it.contains("movy") }?.let { MAIN_URL = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("movy")
+            ?.takeIf { it.startsWith("https://") }
+            ?.let { MAIN_URL = it.trimEnd('/') }
     }
 
     val REFERER get() = "$MAIN_URL/"
@@ -25,9 +27,11 @@ object MovyApi {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
 
+    // the api rejects seed requests without an Accept-Language header
     val baseHeaders get() = mapOf(
         "User-Agent" to USER_AGENT,
         "Accept" to "*/*",
+        "Accept-Language" to "en-US,en;q=0.8",
         "Referer" to REFERER,
         "Origin" to MAIN_URL,
     )
@@ -35,6 +39,7 @@ object MovyApi {
     // the cdn fronts check the site referer on playback requests
     val playHeaders get() = mapOf(
         "User-Agent" to USER_AGENT,
+        "Accept-Language" to "en-US,en;q=0.8",
         "Referer" to REFERER,
         "Origin" to MAIN_URL,
     )
@@ -44,6 +49,8 @@ object MovyApi {
     val cities = listOf(
         City("miami", "Miami"),
         City("boise", "Boise"),
+        City("nashville", "Nashville"),
+        City("chicago", "Chicago"),
         City("vegas", "Vegas"),
         City("reno", "Reno"),
         City("oakland", "Oakland"),
@@ -51,21 +58,19 @@ object MovyApi {
         City("phoenix", "Phoenix"),
         City("atlanta", "Atlanta"),
         City("portland", "Portland"),
-        City("dallas", "Dallas"),
-        City("tampa", "Tampa"),
-        City("orlando", "Orlando"),
         City("austin", "Austin"),
-        City("delhi", "Delhi"),
+        City("dallas", "Dallas"),
         City("munich", "Munich", "German"),
         City("berlin", "Berlin", "German"),
         City("paris", "Paris", "French"),
+        City("delhi", "Delhi"),
         City("cancun", "Cancun", "Spanish"),
     )
 
     fun poster(path: String?, width: String = "w500"): String? =
         path?.takeIf { it.isNotBlank() }?.let { "$IMAGE_BASE/$width$it" }
 
-    private suspend fun getBody(url: String, timeout: Long = 20_000L): Pair<Int, String?> {
+    private suspend fun getBody(url: String, timeout: Long = 20L): Pair<Int, String?> {
         return try {
             val res = app.get(url, headers = baseHeaders, timeout = timeout)
             res.code to res.text
@@ -171,7 +176,7 @@ object MovyApi {
                     app.get(
                         "$STREAM_BASE/seed?mediaId=$mediaId",
                         headers = baseHeaders,
-                        timeout = 15_000L
+                        timeout = 15L
                     )
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
@@ -214,6 +219,7 @@ object MovyApi {
         val season: Int,
         val episode: Int,
         val germanTitle: String? = null,
+        val originalTitle: String? = null,
     )
 
     // the site double encodes the title (their http client encodes an already
@@ -240,7 +246,13 @@ object MovyApi {
         if (city.slug == "berlin" && !request.germanTitle.isNullOrBlank()) {
             parts.append("&altTitle=").append(titleOnWire(request.germanTitle))
         }
-        parts.append("&enc=2&seed=").append(java.net.URLEncoder.encode(seed, "UTF-8"))
+        // nashville and chicago match on the original title when it differs
+        if ((city.slug == "nashville" || city.slug == "chicago") &&
+            !request.originalTitle.isNullOrBlank() && request.originalTitle != request.title
+        ) {
+            parts.append("&altTitle=").append(titleOnWire(request.originalTitle))
+        }
+        parts.append("&seed=").append(java.net.URLEncoder.encode(seed, "UTF-8"))
         return "$STREAM_BASE/${city.slug}/sources?$parts"
     }
 
@@ -254,13 +266,14 @@ object MovyApi {
         var transportRetries = 1
         var staleSeedStrikes = 0
         var coolDowns = 0
-        for (attempt in 0 until 5) {
+        var serverRetries = 0
+        for (attempt in 0 until 6) {
             val seed = pool.current() ?: return null
             val url = buildUrl(city, request, seed)
             val code: Int
             val body: String?
             try {
-                val res = app.get(url, headers = baseHeaders, timeout = 30_000L)
+                val res = app.get(url, headers = baseHeaders, timeout = 30L)
                 code = res.code
                 body = if (code == 200) res.text else null
             } catch (e: Exception) {
@@ -305,6 +318,12 @@ object MovyApi {
                     coolDowns++
                     delay(2500)
                     pool.drop()
+                }
+                // extractor blew up upstream on this node, one more try often lands
+                code == 500 -> {
+                    if (serverRetries >= 1) return null
+                    serverRetries++
+                    delay(700)
                 }
                 else -> return null
             }

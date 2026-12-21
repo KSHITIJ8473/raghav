@@ -1,6 +1,7 @@
 package com.justplay
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.newSubtitleFile
@@ -162,7 +163,7 @@ internal object MovyCrypto {
 
 internal object MovySite {
 
-    private const val DEFAULT_MAIN = "https://www.movy.sx"
+    private const val DEFAULT_MAIN = "https://www.racz.to"
     private const val STREAM_BASE = "https://api.wecollege.net"
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
@@ -173,21 +174,26 @@ internal object MovySite {
     private fun baseHeaders(): Map<String, String> = mapOf(
         "User-Agent" to UA,
         "Accept" to "*/*",
+        "Accept-Language" to "en-US,en;q=0.8",
         "Referer" to "$mainUrl/",
         "Origin" to mainUrl
     )
 
     private fun playHeaders(): Map<String, String> = mapOf(
         "User-Agent" to UA,
+        "Accept-Language" to "en-US,en;q=0.8",
         "Referer" to "$mainUrl/",
         "Origin" to mainUrl
     )
 
     private suspend fun syncDomain() {
         if (mainUrl != DEFAULT_MAIN) return
-        val remote = FirebaseDomainHelper.getDomain("justplay_movy")
-            ?: FirebaseDomainHelper.getDomain("movy")
-        remote?.let { mainUrl = it.trimEnd('/') }
+        val candidates = listOf(
+            FirebaseDomainHelper.getDomain("justplay_movy"),
+            FirebaseDomainHelper.getDomain("movy")
+        )
+        candidates.firstOrNull { it?.startsWith("https://") == true && !it.startsWith("https://www.movy.sx") }
+            ?.let { mainUrl = it.trimEnd('/') }
     }
 
     private class City(val slug: String, val display: String, val langNote: String? = null)
@@ -195,6 +201,8 @@ internal object MovySite {
     private val cities = listOf(
         City("miami", "Miami"),
         City("boise", "Boise"),
+        City("nashville", "Nashville"),
+        City("chicago", "Chicago"),
         City("vegas", "Vegas"),
         City("reno", "Reno"),
         City("oakland", "Oakland"),
@@ -202,14 +210,12 @@ internal object MovySite {
         City("phoenix", "Phoenix"),
         City("atlanta", "Atlanta"),
         City("portland", "Portland"),
-        City("dallas", "Dallas"),
-        City("tampa", "Tampa"),
-        City("orlando", "Orlando"),
         City("austin", "Austin"),
-        City("delhi", "Delhi"),
+        City("dallas", "Dallas"),
         City("munich", "Munich", "German"),
         City("berlin", "Berlin", "German"),
         City("paris", "Paris", "French"),
+        City("delhi", "Delhi"),
         City("cancun", "Cancun", "Spanish")
     )
 
@@ -285,7 +291,9 @@ internal object MovySite {
         year: String,
         season: Int,
         episode: Int,
-        seed: String
+        seed: String,
+        germanTitle: String? = null,
+        originalTitle: String? = null
     ): String {
         val parts = StringBuilder()
         parts.append("title=").append(titleOnWire(title))
@@ -296,7 +304,15 @@ internal object MovySite {
         parts.append("&tmdbId=").append(tmdbId)
         if (imdbId.isNotBlank()) parts.append("&imdbId=").append(imdbId)
         if (city.slug == "munich") parts.append("&language=german")
-        parts.append("&enc=2&seed=").append(java.net.URLEncoder.encode(seed, "UTF-8"))
+        if (city.slug == "berlin" && !germanTitle.isNullOrBlank()) {
+            parts.append("&altTitle=").append(titleOnWire(germanTitle))
+        }
+        if ((city.slug == "nashville" || city.slug == "chicago") &&
+            !originalTitle.isNullOrBlank() && originalTitle != title
+        ) {
+            parts.append("&altTitle=").append(titleOnWire(originalTitle))
+        }
+        parts.append("&seed=").append(java.net.URLEncoder.encode(seed, "UTF-8"))
         return "$STREAM_BASE/${city.slug}/sources?$parts"
     }
 
@@ -309,14 +325,20 @@ internal object MovySite {
         year: String,
         season: Int,
         episode: Int,
-        pool: SeedPool
+        pool: SeedPool,
+        germanTitle: String? = null,
+        originalTitle: String? = null
     ): MovySourcesReply? {
         var transportRetries = 1
         var staleSeedStrikes = 0
         var coolDowns = 0
-        repeat(5) {
+        var serverRetries = 0
+        repeat(6) {
             val seed = pool.current() ?: return null
-            val url = buildUrl(city, mediaType, tmdbId, imdbId, title, year, season, episode, seed)
+            val url = buildUrl(
+                city, mediaType, tmdbId, imdbId, title, year, season, episode, seed,
+                germanTitle, originalTitle
+            )
             val code: Int
             val body: String?
             try {
@@ -362,6 +384,11 @@ internal object MovySite {
                     delay(2500)
                     pool.drop()
                 }
+                code == 500 -> {
+                    if (serverRetries >= 1) return null
+                    serverRetries++
+                    delay(700)
+                }
                 else -> return null
             }
         }
@@ -386,10 +413,12 @@ internal object MovySite {
     ) {
         reply.subtitles.orEmpty().forEach { sub ->
             val url = sub.url?.takeIf { it.startsWith("http") } ?: return@forEach
-            val format = sub.type?.lowercase() ?: return@forEach
+            val path = url.substringBefore('?').lowercase()
+            val format = sub.type?.lowercase()
+                ?: path.substringAfterLast('.', "").takeIf { it == "vtt" || it == "srt" }
+                ?: return@forEach
             if (format != "vtt" && format != "srt") return@forEach
             var label = sub.language?.takeIf { it.isNotBlank() } ?: sub.lang ?: return@forEach
-            if (label.length < 4) return@forEach
             val cut = label.indexOf(" - [")
             if (cut > 0) label = label.substring(0, cut).trim()
             if (!seenUrls.add(url)) return@forEach
@@ -400,7 +429,9 @@ internal object MovySite {
                 subtitleCallback.invoke(newSubtitleFile(label, url) {
                     headers = playHeaders()
                 })
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.d("Movy", "subtitle emit: ${e.message}")
+            }
         }
     }
 
@@ -420,7 +451,11 @@ internal object MovySite {
                 append(qualityLabel)
                 city.langNote?.let { append(' ').append(it) }
             }
-            val type = if (url.contains("/mp4/")) ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8
+            val type = when {
+                url.substringBefore('?').lowercase().endsWith(".mpd") -> ExtractorLinkType.DASH
+                url.contains("/mp4/") || url.substringBefore('?').lowercase().endsWith(".mp4") -> ExtractorLinkType.VIDEO
+                else -> ExtractorLinkType.M3U8
+            }
             val name = PlayLabels.buildLabel("movy", city.display, info)
             try {
                 callback.invoke(
@@ -430,7 +465,37 @@ internal object MovySite {
                         headers = playHeaders()
                     }
                 )
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.d("Movy", "link emit: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun germanTitle(mediaType: String, tmdbId: String, fallback: String): String? {
+        val body = try {
+            app.get(
+                "https://db.wecollege.net/3/$mediaType/$tmdbId?language=en&append_to_response=translations",
+                headers = baseHeaders(),
+                timeout = 15L
+            ).text
+        } catch (e: Exception) {
+            Log.d("Movy", "german title: ${e.message}")
+            return null
+        }
+        return try {
+            val translations = org.json.JSONObject(body)
+                .optJSONObject("translations")?.optJSONArray("translations") ?: return null
+            for (i in 0 until translations.length()) {
+                val entry = translations.optJSONObject(i) ?: continue
+                if (entry.optString("iso_639_1") != "de") continue
+                val data = entry.optJSONObject("data") ?: continue
+                val german = data.optString("title").ifBlank { data.optString("name") }
+                return german.takeIf { it.isNotBlank() && it != fallback }
+            }
+            null
+        } catch (e: Exception) {
+            Log.d("Movy", "german title parse: ${e.message}")
+            null
         }
     }
 
@@ -454,17 +519,19 @@ internal object MovySite {
         val seenSubLabels = ConcurrentHashMap.newKeySet<String>()
 
         coroutineScope {
-            cities.chunked(6).forEach { wave ->
-                wave.map { city ->
-                    async(Dispatchers.IO) {
-                        val reply = citySources(
-                            city, mediaType, tmdbId, imdbId, title, year, season, episode, pool
-                        ) ?: return@async
-                        emitSubtitles(city, reply, seenSubUrls, seenSubLabels, subtitleCallback)
-                        emitLinks(city, reply, seenLinks, callback)
-                    }
-                }.awaitAll()
-            }
+            val germanDeferred = async(Dispatchers.IO) { germanTitle(mediaType, tmdbId, title) }
+            cities.map { city ->
+                async(Dispatchers.IO) {
+                    val german = if (city.slug == "berlin") germanDeferred.await() else null
+                    val reply = citySources(
+                        city, mediaType, tmdbId, imdbId, title, year, season, episode, pool,
+                        germanTitle = german,
+                        originalTitle = res.orgTitle
+                    ) ?: return@async
+                    emitSubtitles(city, reply, seenSubUrls, seenSubLabels, subtitleCallback)
+                    emitLinks(city, reply, seenLinks, callback)
+                }
+            }.awaitAll()
         }
     }
 }

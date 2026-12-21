@@ -1,4 +1,4 @@
-version = 7
+version = 8
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -10,5 +10,5 @@ cloudstream {
     authors = listOf("KSHITIJ8473")
     status = 1
     tvTypes = listOf("Movie", "TvSeries", "Anime", "AnimeMovie")
-    iconUrl = "https://www.movy.sx/icon-192x192.png"
+    iconUrl = "https://www.racz.to/apple-touch-icon.png"
 }

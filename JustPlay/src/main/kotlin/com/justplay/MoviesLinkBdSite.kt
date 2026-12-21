@@ -45,8 +45,6 @@ internal object MoviesLinkBdSite {
     @Volatile
     private var hubCheckedAt = 0L
 
-    // the site rotates its content mirror between random subdomains and TLDs,
-    // the hub page always links the live one
     private val mirrorRegex = Regex(
         """https?://((?:[a-z0-9-]+\.)?movielinkbd\.[a-z]{2,10})(?![a-z0-9-])""",
         RegexOption.IGNORE_CASE
@@ -68,8 +66,6 @@ internal object MoviesLinkBdSite {
             """cloudfront\.net/\?|knowacaliforniafarmer|affectionatestorage"""
     )
 
-    // some ISPs answer movielinkbd lookups with a block page or NXDOMAIN,
-    // so those hosts resolve over DoH before falling back to system DNS
     private val dnsCache = ConcurrentHashMap<String, List<InetAddress>>()
 
     private val dohDns = object : Dns {
@@ -210,7 +206,6 @@ internal object MoviesLinkBdSite {
         }
     }
 
-    // the hub page publishes the current content origin, subdomain mirrors carry the catalog
     private suspend fun hubDomain(): String? {
         if (System.currentTimeMillis() - hubCheckedAt < 10 * 60_000L) return hubDomain
         hubCheckedAt = System.currentTimeMillis()
@@ -259,7 +254,6 @@ internal object MoviesLinkBdSite {
         }
     }
 
-    // null means the domain itself is unreachable, empty means the search had no hits
     private suspend fun searchPosts(domain: String, query: String, session: BdSession): List<BdPost>? {
         val url = "$domain/search?q=${Uri.encode(query)}"
         val res = PlayNet.retry(attempts = 2, gapMs = 800L) {
@@ -410,8 +404,7 @@ internal object MoviesLinkBdSite {
             if (a.className().contains("dlh-promo")) continue
             val host = a.attr("data-host").trim().lowercase()
             if (host.endsWith("-promo")) continue
-            // xcloud sits behind a rotating cloudflare wall that never resolves headless,
-            // the fsl and instant rows already cover the same media
+
             if (host.contains("xcloud") || a.text().lowercase().contains("xcloud")) continue
             val path = if (a.hasAttr("data-g")) {
                 decodeGo(a.attr("data-g"), key) ?: continue
@@ -683,7 +676,7 @@ internal object MoviesLinkBdSite {
 
         val episodes = config.optJSONArray("episodes")
         val entry = if (res.episode != null) {
-            // episode entries always report season 0, matching goes by the number range alone
+
             (0 until (episodes?.length() ?: 0))
                 .asSequence()
                 .mapNotNull { episodes?.optJSONObject(it) }

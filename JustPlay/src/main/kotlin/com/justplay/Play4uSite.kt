@@ -2,6 +2,10 @@ package com.justplay
 
 import android.util.Base64
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ArrayNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
@@ -11,6 +15,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import java.net.URLEncoder
+import java.security.MessageDigest
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 internal data class Play4uSearchPage(
@@ -31,11 +36,26 @@ internal data class Play4uSearchItem(
 internal data class Play4uPlayPayload(
     val ok: Boolean? = false,
     val movie: Play4uMovieMeta? = null,
-    val streams: List<Play4uPlayStream> = emptyList()
+    val item: Play4uPlayItem? = null,
+    val streams: List<Play4uPlayStream> = emptyList(),
+    val rv: List<String> = emptyList(),
+    val k: Play4uLockBox? = null
 )
 
-// only real movie pages carry the movie block, a watch page that plays a
-// series episode ships the item block alone
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Play4uLockBox(
+    val v: Int? = null,
+    val s: String? = null,
+    val c: String? = null,
+    val m: Int? = null,
+    val b: String? = null
+)
+
+@JsonIgnoreProperties(ignoreUnknown = true)
+internal data class Play4uPlayItem(
+    val video_url: String? = null
+)
+
 @JsonIgnoreProperties(ignoreUnknown = true)
 internal data class Play4uMovieMeta(
     val title: String? = null
@@ -64,8 +84,23 @@ internal data class Play4uQuality(
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 internal data class Play4uSeriesPayload(
+    val key: String? = null,
+    val slug: String? = null,
+    val imdb_id: String? = null,
+    val root: String? = null,
+    val path_style: String? = null,
     val seasons: Map<String, Play4uSeasonInfo> = emptyMap()
-)
+) {
+    fun episodePath(season: Int, episode: Int): String? {
+        val id = slug ?: imdb_id ?: key ?: return null
+        return if (path_style == "tt") {
+            "/$id?s=$season&ep=$episode"
+        } else {
+            val base = root?.trimEnd('/') ?: "/series"
+            "$base/$id/s-${season.toString().padStart(2, '0')}/ep-${episode.toString().padStart(2, '0')}"
+        }
+    }
+}
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 internal data class Play4uSeasonInfo(
@@ -87,6 +122,10 @@ internal object Play4uSite {
     private const val DEFAULT_MAIN = "https://play4u.org"
     private const val SEAL_PREFIX = "pa!~"
     private const val DEFAULT_SEAL_KEY = "pa4u-stream-seal-v1"
+    private const val LOCK_SALT =
+        "f7329be5140bfa12d1865b74cb5b39a310bf83344e86a977dce89065d549f926"
+
+    private val lockMapper = ObjectMapper()
 
     @Volatile
     private var domainOverride: String? = null
@@ -109,14 +148,11 @@ internal object Play4uSite {
         "Referer" to "$base/"
     )
 
-    // the stream hosts serve an html decoy unless the site origin rides along
     private fun playHeaders(base: String): Map<String, String> = mapOf(
         "Referer" to "$base/",
         "Origin" to base
     )
 
-    // the site helper swaps the url safe alphabet for the standard one before
-    // atob, so the decode runs on the standard table too
     private fun unseal(value: String?, key: String): String {
         if (value.isNullOrBlank()) return ""
         if (!value.startsWith(SEAL_PREFIX)) return value
@@ -195,6 +231,161 @@ internal object Play4uSite {
             }
         }
 
+    private fun sha256(bytes: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    private fun hexToBytes(hex: String?): ByteArray? {
+        val text = hex?.trim() ?: return null
+        if (text.isEmpty() || text.length % 2 != 0) return null
+        return try {
+            ByteArray(text.length / 2) { i -> text.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+
+    private fun writeDecimal(buffer: ByteArray, offset: Int, value: Int): Int {
+        if (value == 0) {
+            buffer[offset] = '0'.code.toByte()
+            return 1
+        }
+        var digits = 0
+        var probe = value
+        while (probe > 0) {
+            digits++
+            probe /= 10
+        }
+        var rest = value
+        for (i in digits - 1 downTo 0) {
+            buffer[offset + i] = ('0'.code + rest % 10).toByte()
+            rest /= 10
+        }
+        return digits
+    }
+
+    private fun solveLock(box: Play4uLockBox): Int? {
+        val prefix = (box.s ?: return null).toByteArray(Charsets.UTF_8)
+        val target = hexToBytes(box.c) ?: return null
+        val limit = box.m ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(prefix.size + 10)
+        prefix.copyInto(buffer)
+        for (n in 0..limit) {
+            val length = prefix.size + writeDecimal(buffer, prefix.size, n)
+            digest.update(buffer, 0, length)
+            if (digest.digest().contentEquals(target)) return n
+        }
+        return null
+    }
+
+    private fun readTree(json: String): JsonNode? = try {
+        lockMapper.readTree(json)
+    } catch (e: Exception) {
+        Log.d(TAG, "json: ${e.message}")
+        null
+    }
+
+    private fun unlock(box: Play4uLockBox?): List<Pair<List<JsonNode>, JsonNode>> {
+        if (box == null || box.v != 2) return emptyList()
+        val solution = solveLock(box) ?: return emptyList()
+        val encoded = box.b ?: return emptyList()
+        val data = try {
+            java.util.Base64.getDecoder().decode(encoded)
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        val key = sha256("${box.s}:$solution:$LOCK_SALT".toByteArray(Charsets.UTF_8))
+        val plain = ByteArray(data.size)
+        var block = 0
+        while (block * 32 < data.size) {
+            val index = ByteArray(4) { i -> (block ushr (24 - i * 8)).toByte() }
+            val mask = sha256(key + index)
+            for (i in 0 until 32) {
+                val at = block * 32 + i
+                if (at >= data.size) break
+                plain[at] = (data[at].toInt() xor mask[i].toInt()).toByte()
+            }
+            block++
+        }
+        var end = plain.size
+        while (end > 0 && plain[end - 1].toInt() == 0) end--
+        val tree = readTree(String(plain, 0, end, Charsets.UTF_8)) as? ArrayNode ?: return emptyList()
+        return tree.mapNotNull { entry ->
+            if (entry !is ArrayNode || entry.size() != 2 || !entry[0].isArray) return@mapNotNull null
+            entry[0].toList() to entry[1]
+        }
+    }
+
+    private fun child(node: JsonNode, step: JsonNode, next: JsonNode): JsonNode? {
+        if (node is ObjectNode) {
+            val name = step.asText()
+            val existing = node.get(name)
+            if (existing != null && !existing.isNull) return existing
+            val created: JsonNode =
+                if (next.isNumber) lockMapper.createArrayNode() else lockMapper.createObjectNode()
+            node.set<JsonNode>(name, created)
+            return created
+        }
+        if (node is ArrayNode) {
+            val index = step.asInt()
+            while (node.size() <= index) node.addNull()
+            val existing = node.get(index)
+            if (existing != null && !existing.isNull) return existing
+            val created: JsonNode =
+                if (next.isNumber) lockMapper.createArrayNode() else lockMapper.createObjectNode()
+            node.set(index, created)
+            return created
+        }
+        return null
+    }
+
+    private fun applyPatches(
+        json: String,
+        patches: List<Pair<List<JsonNode>, JsonNode>>,
+        root: String
+    ): String {
+        if (patches.isEmpty()) return json
+        val tree = readTree(json) ?: return json
+        for ((path, value) in patches) {
+            if (path.isEmpty() || path[0].asText() != root) continue
+            var node: JsonNode? = tree
+            for (i in 1 until path.size - 1) {
+                node = child(node ?: break, path[i], path[i + 1])
+            }
+            when (val target = node) {
+                is ObjectNode -> target.set<JsonNode>(path.last().asText(), value)
+                is ArrayNode -> {
+                    val index = path.last().asInt()
+                    while (target.size() <= index) target.addNull()
+                    target.set(index, value)
+                }
+                else -> {}
+            }
+        }
+        return lockMapper.writeValueAsString(tree)
+    }
+
+    internal data class Unlocked(
+        val play: Play4uPlayPayload?,
+        val series: Play4uSeriesPayload?
+    )
+
+    private inline fun <reified T : Any> parseOrNull(json: String): T? = try {
+        parseJson<T>(json)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun unlockedVars(html: String): Unlocked {
+        val playJson = extractVar(html, "__PA_PLAY__")
+        val seriesJson = extractVar(html, "__PA_SERIES__")
+        val rawPlay = playJson?.let { parseOrNull<Play4uPlayPayload>(it) }
+        val patches = unlock(rawPlay?.k)
+        val play = playJson?.let { parseOrNull<Play4uPlayPayload>(applyPatches(it, patches, "p")) }
+        val series = seriesJson?.let { parseOrNull<Play4uSeriesPayload>(applyPatches(it, patches, "c")) }
+        return Unlocked(play, series)
+    }
+
     private suspend fun fetchPage(url: String, base: String): String? {
         return try {
             val res = app.get(url, headers = apiHeaders(base), timeout = 25L)
@@ -245,7 +436,7 @@ internal object Play4uSite {
         base: String
     ): String? {
         val wantSeries = res.season != null
-        // the watch urls are imdb based, a tmdb imdb id skips the search hop
+
         val imdb = res.imdbId?.takeIf { it.startsWith("tt") && it.length > 2 }
         if (imdb != null) {
             val direct = if (wantSeries) "$base/series/$imdb" else "$base/watch/$imdb"
@@ -316,15 +507,27 @@ internal object Play4uSite {
         )
     }
 
+    private fun mirrors(url: String, hosts: List<String>): List<String> {
+        if (hosts.isEmpty()) return emptyList()
+        val rest = url.removePrefix("https://").removePrefix("http://")
+        val host = rest.substringBefore('/')
+        val path = rest.substringAfter('/', "")
+        if (host.isEmpty() || path.isEmpty()) return emptyList()
+        return hosts.mapNotNull { raw ->
+            val alt = raw.removePrefix("https://").removePrefix("http://").trimEnd('/')
+            if (alt.isEmpty() || alt == host) null else "https://$alt/$path"
+        }.distinct()
+    }
+
     private suspend fun emitStreams(
-        streams: List<Play4uPlayStream>,
+        play: Play4uPlayPayload,
         sealKey: String,
         base: String,
         callback: (ExtractorLink) -> Unit
     ) {
-        for (stream in streams) {
-            // a page that ships the plain path plus its cdn domain still
-            // resolves without the sealed url
+        var emitted = false
+        for (stream in play.streams) {
+
             val link = usableLink(unseal(stream.m3u8_url, sealKey), base)
                 ?: stream.let {
                     val host = it.domain_name?.takeIf { d -> d.isNotBlank() }
@@ -333,34 +536,59 @@ internal object Play4uSite {
                 }
             if (link == null) continue
             val server = stream.label?.takeIf { it.isNotBlank() } ?: "Play4u"
+            val quality = maxHeight(stream.qualities)
             val info = listOfNotNull(
-                maxHeight(stream.qualities)?.let { "${it}p" },
+                quality?.let { "${it}p" },
                 audioLabel(stream.languages)
             ).joinToString(" ")
-            emit(server, info, maxHeight(stream.qualities), link, base, callback)
+            emit(server, info, quality, link, base, callback)
+            mirrors(link, play.rv).forEachIndexed { index, mirror ->
+                emit("$server Mirror ${index + 2}", info, quality, mirror, base, callback)
+            }
+            emitted = true
+        }
+        if (!emitted) {
+            val link = usableLink(unseal(play.item?.video_url, sealKey), base) ?: return
+            emit("Play4u", "", null, link, base, callback)
+            mirrors(link, play.rv).forEachIndexed { index, mirror ->
+                emit("Play4u Mirror ${index + 2}", "", null, mirror, base, callback)
+            }
         }
     }
 
     private suspend fun emitEpisode(
-        series: Play4uSeriesPayload,
+        vars: Unlocked,
         sealKey: String,
         res: PlayLinkData,
         base: String,
         callback: (ExtractorLink) -> Unit
     ) {
-        // some shows sit in one season on the site while tmdb splits them,
-        // a single season catalog entry is used for any requested number
-        val season = series.seasons.entries.firstOrNull { (key, s) ->
-            s.number == res.season || key.toIntOrNull() == res.season
-        }?.value ?: series.seasons.values.singleOrNull()
+        val series = vars.series ?: return
+        val seasonNo = res.season ?: 1
+        val episodeNo = res.episode ?: 1
 
-        val episode = season?.episodes?.values?.firstOrNull { it.number == res.episode }
-        val hls = episode?.hls ?: return
-        val link = usableLink(unseal(hls, sealKey), base) ?: return
-        val quality = maxHeight(episode.qualities)
+        val season = series.seasons.entries.firstOrNull { (key, s) ->
+            s.number == seasonNo || key.toIntOrNull() == seasonNo
+        }?.value ?: series.seasons.values.singleOrNull()
+        val episode = season?.episodes?.values?.firstOrNull { it.number == episodeNo }
+        var hls = episode?.hls
+        var key = sealKey
+        if (hls.isNullOrBlank()) {
+            val path = series.episodePath(seasonNo, episodeNo) ?: return
+            val episodeHtml = fetchPage("$base$path", base) ?: return
+            key = sealKeyOf(episodeHtml)
+            val episodeVars = unlockedVars(episodeHtml)
+            hls = episodeVars.series?.seasons?.entries?.firstOrNull { (k, s) ->
+                s.number == seasonNo || k.toIntOrNull() == seasonNo
+            }?.value?.episodes?.values?.firstOrNull { it.number == episodeNo }?.hls
+                ?: episodeVars.play?.streams?.firstOrNull()?.m3u8_url
+                ?: episodeVars.play?.item?.video_url
+        }
+        val link = usableLink(unseal(hls, key), base) ?: return
+        val quality = maxHeight(episode?.qualities)
         val info = listOfNotNull(
             quality?.let { "${it}p" },
-            audioLabel(episode.languages)
+            audioLabel(episode?.languages)
         ).joinToString(" ")
         emit("Play4u", info, quality, link, base, callback)
     }
@@ -374,13 +602,13 @@ internal object Play4uSite {
             val base = base()
             val html = resolvePage(res, base) ?: return
             val sealKey = sealKeyOf(html)
+            val vars = unlockedVars(html)
             if (res.season != null) {
-                val series = seriesVar(html) ?: return
-                emitEpisode(series, sealKey, res, base, callback)
+                emitEpisode(vars, sealKey, res, base, callback)
             } else {
-                val play = playVar(html) ?: return
+                val play = vars.play ?: return
                 if (play.ok != true || play.movie == null) return
-                emitStreams(play.streams, sealKey, base, callback)
+                emitStreams(play, sealKey, base, callback)
             }
         } catch (e: Exception) {
             Log.d(TAG, "invoke: ${e.message}")

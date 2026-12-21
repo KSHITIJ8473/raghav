@@ -133,8 +133,6 @@ internal object NetMirrorSite {
 
     private fun unixTime(): Long = System.currentTimeMillis() / 1000
 
-    // the site invalidates the session well before a day, the reference
-    // client retires its cookie after eleven hours
     private fun cookieFresh(at: Long): Boolean =
         !cookieValue.isNullOrEmpty() && System.currentTimeMillis() - at < 39_600_000L
 
@@ -184,8 +182,6 @@ internal object NetMirrorSite {
         ""
     }
 
-    // the home page hides the verify warm-up host and query in js vars,
-    // both rotate, so they have to be read from the page every solve
     private fun adWarmUrl(html: String, addhash: String): String {
         fun jsVar(name: String): String? =
             Regex("var\\s+$name\\s*=\\s*\"([^\"]+)\"").find(html)?.groupValues?.get(1)
@@ -467,8 +463,7 @@ internal object NetMirrorSite {
                 val src = sources.optJSONObject(j) ?: continue
                 val file = src.optString("file")
                 if (!file.startsWith("/")) continue
-                // probing every playlist stalls the batch behind the shared
-                // gate; the playlist itself is the source of truth, emit as is
+
                 callback(
                     newExtractorLink(
                         "[${PlayLabels.siteName(site)}]",
@@ -588,8 +583,7 @@ internal object NetMirrorSite {
                 callback(it)
             }
             if (emitted) return
-            // an empty pass on a cookie that has been around for hours usually
-            // means the server retired the session, solve a new one and retry
+
             if (System.currentTimeMillis() - cookieAt > 6 * 60 * 60_000L) {
                 cookieValue = null
                 cookieAt = 0L

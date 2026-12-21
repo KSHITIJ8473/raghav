@@ -28,26 +28,18 @@ internal object PlayTmdb {
     private const val RETRY_GAP_MS = 500L
     private const val DEAD_NET_MS = 5_000L
 
-    // the homepage opens ~35 rows at once, tmdb rejects that burst on mobile
-    // networks so the calls are spread out instead
     private val gate = Semaphore(10)
 
     private class CacheEntry(val body: String, val at: Long)
 
-    // the homepage hits the same endpoints on every visit, a short ttl cache keeps
-    // a reopen from refetching every row over the network
     private val cache = object : LinkedHashMap<String, CacheEntry>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CacheEntry>): Boolean =
             size > CACHE_LIMIT
     }
     private val cacheLock = Any()
 
-    // mobile networks drop single calls to tmdb all the time, both keys plus one
-    // repeat ride out the bad moment
     private val attemptKeys = arrayOf(KEY, KEY_ALT, KEY)
 
-    // when the network is fully down the remaining rows should not each burn
-    // their whole retry chain, a short pause caps the damage
     @Volatile
     private var deadNetUntil = 0L
 
@@ -61,8 +53,6 @@ internal object PlayTmdb {
         }
     }
 
-    // lists carry results, detail pages and seasons carry id, anything else is
-    // an error payload from the api
     private fun parseResult(body: String?): JSONObject? {
         if (body.isNullOrBlank()) return null
         return try {

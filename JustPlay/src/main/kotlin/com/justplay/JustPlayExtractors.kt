@@ -191,7 +191,7 @@ class PlayHubCloud : ExtractorApi() {
             callback: (ExtractorLink) -> Unit
         ): Boolean {
             if (found.isEmpty()) return false
-            // emitted without liveness probing so nothing gets dropped waiting on slow hosts
+
             for ((name, url) in found.distinctBy { it.second }) {
                 callback(newExtractorLink("Hub-Cloud", name, url, ExtractorLinkType.VIDEO) { this.quality = quality })
             }

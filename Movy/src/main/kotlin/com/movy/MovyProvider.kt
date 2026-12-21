@@ -39,6 +39,7 @@ class MovyProvider : MainAPI() {
     override var lang = "en"
     override val hasMainPage = true
     override val hasDownloadSupport = true
+    override val instantLinkLoading = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Anime, TvType.AnimeMovie)
 
     override val mainPage = mainPageOf(
@@ -121,6 +122,7 @@ class MovyProvider : MainAPI() {
         year: Int?,
         imdbId: String?,
         german: String?,
+        original: String? = null,
         season: Int? = null,
         episode: Int? = null,
         totalSeasons: Int? = null,
@@ -132,6 +134,7 @@ class MovyProvider : MainAPI() {
         obj.put("y", year ?: 0)
         obj.put("m", imdbId.orEmpty())
         obj.put("g", german.orEmpty())
+        obj.put("o", original.orEmpty())
         if (season != null) obj.put("s", season)
         if (episode != null) obj.put("e", episode)
         if (totalSeasons != null) obj.put("ts", totalSeasons)
@@ -152,7 +155,7 @@ class MovyProvider : MainAPI() {
         val imdbId = details.imdbId ?: details.externalIds?.imdbId
         val german = germanTitle(details.translations, title)
         val anime = details.genres.orEmpty().any { it.id == 16 }
-        val data = watchData("movie", id, title, year, imdbId, german)
+        val data = watchData("movie", id, title, year, imdbId, german, details.originalTitle)
         return newMovieLoadResponse(title, url, if (anime) TvType.AnimeMovie else TvType.Movie, data) {
             posterUrl = MovyApi.poster(details.posterPath)
             backgroundPosterUrl = MovyApi.poster(details.backdropPath, "w780")
@@ -188,7 +191,7 @@ class MovyProvider : MainAPI() {
             entries.forEach { entry ->
                 val number = entry.episodeNumber ?: return@forEach
                 val data = watchData(
-                    "tv", id, title, year, imdbId, german,
+                    "tv", id, title, year, imdbId, german, details.originalName,
                     season = seasonNumber, episode = number, totalSeasons = seasons.size
                 )
                 episodes.add(
@@ -253,6 +256,7 @@ class MovyProvider : MainAPI() {
             season = obj.optInt("s", 1),
             episode = obj.optInt("e", 1),
             germanTitle = obj.optString("g").takeIf { it.isNotBlank() },
+            originalTitle = obj.optString("o").takeIf { it.isNotBlank() },
         )
         val pool = MovyApi.SeedPool(tmdbId)
 
@@ -264,14 +268,13 @@ class MovyProvider : MainAPI() {
         suspend fun emitSubtitles(city: MovyApi.City, reply: MovySourcesReply) {
             reply.subtitles.orEmpty().forEach { sub ->
                 val url = sub.url?.takeIf { it.startsWith("http") } ?: return@forEach
-                // raw relay links without a format tag are dead placeholders on
-                // a couple of servers
-                val format = sub.type?.lowercase() ?: return@forEach
+                // some servers leave the format off and only the url carries it
+                val path = url.substringBefore('?').lowercase()
+                val format = sub.type?.lowercase()
+                    ?: path.substringAfterLast('.', "").takeIf { it == "vtt" || it == "srt" }
+                    ?: return@forEach
                 if (format != "vtt" && format != "srt") return@forEach
                 var label = sub.language?.takeIf { it.isNotBlank() } ?: sub.lang ?: return@forEach
-                // tampa style tracks hide behind bare two letter codes and point at
-                // dead relay tokens, real tracks are full language names
-                if (label.length < 4) return@forEach
                 val cut = label.indexOf(" - [")
                 if (cut > 0) label = label.substring(0, cut).trim()
                 if (!seenSubUrls.add(url)) return@forEach
@@ -302,7 +305,11 @@ class MovyProvider : MainAPI() {
                     city.langNote?.let { append(' ').append(it) }
                     append(' ').append(qualityLabel)
                 }
-                val type = if (url.contains("/mp4/")) ExtractorLinkType.VIDEO else ExtractorLinkType.M3U8
+                val type = when {
+                    url.substringBefore('?').lowercase().endsWith(".mpd") -> ExtractorLinkType.DASH
+                    url.contains("/mp4/") || url.substringBefore('?').lowercase().endsWith(".mp4") -> ExtractorLinkType.VIDEO
+                    else -> ExtractorLinkType.M3U8
+                }
                 try {
                     callback.invoke(
                         newExtractorLink(city.display, label, url, type) {
@@ -319,17 +326,15 @@ class MovyProvider : MainAPI() {
         }
 
         coroutineScope {
-            MovyApi.cities.chunked(6).forEach { wave ->
-                wave.map { city ->
-                    async {
-                        val reply = MovyApi.citySources(city, request, pool)
-                        if (reply != null) {
-                            emitSubtitles(city, reply)
-                            emitLinks(city, reply)
-                        }
+            MovyApi.cities.map { city ->
+                async {
+                    val reply = MovyApi.citySources(city, request, pool)
+                    if (reply != null) {
+                        emitSubtitles(city, reply)
+                        emitLinks(city, reply)
                     }
-                }.awaitAll()
-            }
+                }
+            }.awaitAll()
         }
         return anyLink.get()
     }

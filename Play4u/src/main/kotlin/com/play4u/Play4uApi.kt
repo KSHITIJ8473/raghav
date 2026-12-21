@@ -1,10 +1,15 @@
 package com.play4u
 
 import android.util.Base64
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ArrayNode
+import com.fasterxml.jackson.databind.node.ObjectNode
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import java.net.URLEncoder
+import java.security.MessageDigest
 
 object Play4uApi {
 
@@ -14,9 +19,13 @@ object Play4uApi {
     var MAIN_URL = "https://play4u.org"
         private set
 
-    // every sealed url in a page decodes with the key shipped right next to it
     private const val SEAL_PREFIX = "pa!~"
     private const val DEFAULT_SEAL_KEY = "pa4u-stream-seal-v1"
+
+    private const val LOCK_SALT =
+        "f7329be5140bfa12d1865b74cb5b39a310bf83344e86a977dce89065d549f926"
+
+    private val lockMapper = ObjectMapper()
 
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -36,15 +45,12 @@ object Play4uApi {
             "Referer" to "$MAIN_URL/"
         )
 
-    // the stream hosts answer with an html decoy unless the site origin rides along
     val streamHeaders: Map<String, String>
         get() = mapOf(
             "Referer" to "$MAIN_URL/",
             "Origin" to MAIN_URL
         )
 
-    // the site helper swaps the url safe alphabet for the standard one before
-    // atob, so the decode has to run on the standard table too
     fun unseal(value: String?, key: String = DEFAULT_SEAL_KEY): String {
         if (value.isNullOrBlank()) return ""
         if (!value.startsWith(SEAL_PREFIX)) return value
@@ -64,7 +70,7 @@ object Play4uApi {
                 out.append(((raw[i].toInt() and 0xFF) xor (kb[i % kb.size].toInt() and 0xFF)).toChar())
             }
             val text = out.toString()
-            // a decoded url is plain ascii, anything else means the seal moved
+
             if (text.isEmpty() || text.any { it < ' ' || it > '~' }) "" else text
         } catch (e: IllegalArgumentException) {
             Log.d(TAG, "unseal: ${e.message}")
@@ -72,7 +78,6 @@ object Play4uApi {
         }
     }
 
-    // the seal key rides in a window var, reading it per page survives rotations
     private val SEAL_KEY_PATTERN = Regex("""window\.__PA_SEAL_KEY__\s*=\s*"([^"]*)"""")
 
     fun sealKeyOf(html: String): String =
@@ -92,7 +97,6 @@ object Play4uApi {
         }
     }
 
-    // the same call the site header search box makes, browse filters included
     suspend fun search(
         query: String?,
         page: Int,
@@ -124,8 +128,6 @@ object Play4uApi {
         }
     }
 
-    // slices a window.__PA_*__ object literal out of a page, the slice is
-    // plain json so it parses as is
     fun extractVar(html: String, name: String): String? {
         val marker = "window.$name = "
         val at = html.indexOf(marker)
@@ -155,23 +157,157 @@ object Play4uApi {
         return null
     }
 
-    fun playVar(html: String): PlayPayload? =
-        extractVar(html, "__PA_PLAY__")?.let {
-            try {
-                parseJson<PlayPayload>(it)
-            } catch (e: Exception) {
-                Log.d(TAG, "play var: ${e.message}")
-                null
-            }
-        }
+    private fun sha256(bytes: ByteArray): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
 
-    fun seriesVar(html: String): SeriesPayload? =
-        extractVar(html, "__PA_SERIES__")?.let {
-            try {
-                parseJson<SeriesPayload>(it)
-            } catch (e: Exception) {
-                Log.d(TAG, "series var: ${e.message}")
-                null
+    private fun hexToBytes(hex: String?): ByteArray? {
+        val text = hex?.trim() ?: return null
+        if (text.isEmpty() || text.length % 2 != 0) return null
+        return try {
+            ByteArray(text.length / 2) { i -> text.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        } catch (e: NumberFormatException) {
+            null
+        }
+    }
+
+    private fun solveLock(box: LockBox): Int? {
+        val prefix = (box.s ?: return null).toByteArray(Charsets.UTF_8)
+        val target = hexToBytes(box.c) ?: return null
+        val limit = box.m ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(prefix.size + 10)
+        prefix.copyInto(buffer)
+        for (n in 0..limit) {
+            val length = prefix.size + writeDecimal(buffer, prefix.size, n)
+            digest.update(buffer, 0, length)
+            if (digest.digest().contentEquals(target)) return n
+        }
+        return null
+    }
+
+    private fun writeDecimal(buffer: ByteArray, offset: Int, value: Int): Int {
+        if (value == 0) {
+            buffer[offset] = '0'.code.toByte()
+            return 1
+        }
+        var digits = 0
+        var probe = value
+        while (probe > 0) {
+            digits++
+            probe /= 10
+        }
+        var rest = value
+        for (i in digits - 1 downTo 0) {
+            buffer[offset + i] = ('0'.code + rest % 10).toByte()
+            rest /= 10
+        }
+        return digits
+    }
+
+    private fun readTree(json: String): JsonNode? = try {
+        lockMapper.readTree(json)
+    } catch (e: Exception) {
+        Log.d(TAG, "json: ${e.message}")
+        null
+    }
+
+    fun unlock(box: LockBox?): List<Pair<List<JsonNode>, JsonNode>> {
+        if (box == null || box.v != 2) return emptyList()
+        val solution = solveLock(box) ?: return emptyList()
+        val encoded = box.b ?: return emptyList()
+        val data = try {
+            java.util.Base64.getDecoder().decode(encoded)
+        } catch (e: IllegalArgumentException) {
+            Log.d(TAG, "payload: ${e.message}")
+            return emptyList()
+        }
+        val key = sha256("${box.s}:$solution:$LOCK_SALT".toByteArray(Charsets.UTF_8))
+        val plain = ByteArray(data.size)
+        var block = 0
+        while (block * 32 < data.size) {
+            val index = ByteArray(4) { i -> (block ushr (24 - i * 8)).toByte() }
+            val mask = sha256(key + index)
+            for (i in 0 until 32) {
+                val at = block * 32 + i
+                if (at >= data.size) break
+                plain[at] = (data[at].toInt() xor mask[i].toInt()).toByte()
+            }
+            block++
+        }
+        var end = plain.size
+        while (end > 0 && plain[end - 1].toInt() == 0) end--
+        val tree = readTree(String(plain, 0, end, Charsets.UTF_8)) as? ArrayNode ?: return emptyList()
+        return tree.mapNotNull { entry ->
+            if (entry !is ArrayNode || entry.size() != 2 || !entry[0].isArray) return@mapNotNull null
+            entry[0].toList() to entry[1]
+        }
+    }
+
+    private fun child(node: JsonNode, step: JsonNode, next: JsonNode): JsonNode? {
+        if (node is ObjectNode) {
+            val name = step.asText()
+            val existing = node.get(name)
+            if (existing != null && !existing.isNull) return existing
+            val created: JsonNode =
+                if (next.isNumber) lockMapper.createArrayNode() else lockMapper.createObjectNode()
+            node.set<JsonNode>(name, created)
+            return created
+        }
+        if (node is ArrayNode) {
+            val index = step.asInt()
+            while (node.size() <= index) node.addNull()
+            val existing = node.get(index)
+            if (existing != null && !existing.isNull) return existing
+            val created: JsonNode =
+                if (next.isNumber) lockMapper.createArrayNode() else lockMapper.createObjectNode()
+            node.set(index, created)
+            return created
+        }
+        return null
+    }
+
+    fun applyPatches(
+        json: String,
+        patches: List<Pair<List<JsonNode>, JsonNode>>,
+        root: String
+    ): String {
+        if (patches.isEmpty()) return json
+        val tree = readTree(json) ?: return json
+        for ((path, value) in patches) {
+            if (path.isEmpty() || path[0].asText() != root) continue
+            var node: JsonNode? = tree
+            for (i in 1 until path.size - 1) {
+                node = child(node ?: break, path[i], path[i + 1])
+            }
+            when (val target = node) {
+                is ObjectNode -> target.set<JsonNode>(path.last().asText(), value)
+                is ArrayNode -> {
+                    val index = path.last().asInt()
+                    while (target.size() <= index) target.addNull()
+                    target.set(index, value)
+                }
+                else -> {}
             }
         }
+        return lockMapper.writeValueAsString(tree)
+    }
+
+    data class Unlocked(val play: PlayPayload?, val series: SeriesPayload?)
+
+    private inline fun <reified T : Any> parseOrNull(json: String): T? = try {
+        parseJson<T>(json)
+    } catch (e: Exception) {
+        Log.d(TAG, "parse: ${e.message}")
+        null
+    }
+
+    fun unlockedVars(html: String): Unlocked {
+        val playJson = extractVar(html, "__PA_PLAY__")
+        val seriesJson = extractVar(html, "__PA_SERIES__")
+        val rawPlay = playJson?.let { parseOrNull<PlayPayload>(it) }
+        val patches = unlock(rawPlay?.k)
+        val play = playJson?.let { parseOrNull<PlayPayload>(applyPatches(it, patches, "p")) }
+        val series = seriesJson?.let { parseOrNull<SeriesPayload>(applyPatches(it, patches, "c")) }
+        return Unlocked(play, series)
+    }
 }

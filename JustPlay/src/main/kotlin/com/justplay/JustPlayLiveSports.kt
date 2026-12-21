@@ -237,8 +237,6 @@ object LiveSports {
     private const val DEFAULT_BASE = "https://cfymarketscanjiostar80.top"
     private const val WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64. x64) AppleWebKit/537.36"
 
-    // the app paints the home page only after every row has answered, so the
-    // events list is cached and refreshed in the background instead
     private const val EVENTS_FRESH_MS = 60_000L
     private const val EVENTS_STALE_MS = 600_000L
     private const val EVENTS_WAIT_MS = 6_000L

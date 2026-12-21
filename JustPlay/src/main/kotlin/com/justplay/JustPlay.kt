@@ -108,7 +108,8 @@ class JustPlay : MainAPI() {
             SiteRow("hicine", "HiCine", "Dual audio movies and series"),
             SiteRow("movy", "Movy", "Multi language streams"),
             SiteRow("movielinkbd", "MovieLinkBD", "Movies and series download servers"),
-            SiteRow("play4u", "Play4u", "Multi language movies and series")
+            SiteRow("play4u", "Play4u", "Multi language movies and series"),
+            SiteRow("7movies", "7Movies", "Multi source streams")
         )
 
         private val tmdbRows = listOf(
@@ -207,8 +208,6 @@ class JustPlay : MainAPI() {
             } catch (_: Exception) {}
         }
 
-        // rows the user never reordered keep their shipped position, rows added
-        // in a later update land after everything the order already knows
         fun orderedHomeRows(): List<HomeRow> {
             val saved = homeRowOrder()
             val hidden = hiddenHomeRows()
@@ -251,7 +250,6 @@ class JustPlay : MainAPI() {
     private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefetchRunning = AtomicBoolean(false)
 
-    // all rows fire at once, one prefetch in flight is enough
     private fun prefetchNetMirror() {
         if (!prefetchRunning.compareAndSet(false, true)) return
         prefetchScope.launch {
@@ -584,7 +582,8 @@ class JustPlay : MainAPI() {
             SiteEntry("hicine") { r, s, c -> HiCineSite.invoke(r, s, c) },
             SiteEntry("movy") { r, s, c -> MovySite.invoke(r, s, c) },
             SiteEntry("movielinkbd") { r, s, c -> MoviesLinkBdSite.invoke(r, s, c) },
-            SiteEntry("play4u") { r, s, c -> Play4uSite.invoke(r, s, c) }
+            SiteEntry("play4u") { r, s, c -> Play4uSite.invoke(r, s, c) },
+            SiteEntry("7movies") { r, s, c -> SevenMoviesSite.invoke(r, s, c) }
         )
 
         val active = allSites.filter { siteEnabled(it.id) }

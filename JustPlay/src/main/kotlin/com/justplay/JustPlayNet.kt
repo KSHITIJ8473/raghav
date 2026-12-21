@@ -224,7 +224,7 @@ internal object PlayNet {
         if (str.isNullOrBlank()) return Qualities.Unknown.value
         Regex("""(\d{3,4})\s*[pP]""").find(str)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         val lower = str.lowercase()
-        // headings like "1080 x264" carry no p suffix, sizes must not match
+
         Regex("""\b(2160|1440|1080|720|480|360)\b(?!\s*(?:mb|gb|kb|tb))""").find(lower)
             ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         return when {
@@ -305,7 +305,6 @@ internal object PlayNet {
         }
     }
 
-    // a colon straight after the name opens a subtitle, "RRR: Rise Roar Revolt"
     private fun colonLead(postTitle: String, query: String): Boolean =
         Regex("""(?i)^(?:\s*(?:download|watch)\s+)?""" + Regex.escape(query) + """\s*:""")
             .containsMatchIn(postTitle)
@@ -595,7 +594,7 @@ internal object PlayNet {
             link.url,
             link.type
         ) {
-            // an unparsed label must not bury the quality the extractor itself found
+
             this.quality = quality?.takeIf { it > Qualities.Unknown.value } ?: link.quality
             this.referer = link.referer
             this.headers = link.headers
@@ -671,8 +670,7 @@ internal object PlayNet {
         links: List<ExtractorLink>,
         callback: (ExtractorLink) -> Unit
     ) {
-        // links reach the list the moment the resolver hands them over,
-        // probing each one first starves slower sources behind the verify gate
+
         for (link in links) {
             buildSiteLink(site, label, quality, link)?.let(callback)
         }

@@ -37,8 +37,7 @@ internal object VegaMoviesSite {
         FirebaseDomainHelper.getDomain("vegamovies")?.let { overrides.add(it) }
         FirebaseDomainHelper.getDomain("justplay_rogmovies")?.let { overrides.add(it) }
         FirebaseDomainHelper.getDomain("rogmovies")?.let { overrides.add(it) }
-        // the retired hosts all 301 into the live pair, keeping them in the
-        // round only stacks duplicate hits on the same two sites
+
         val merged = if (overrides.isNotEmpty()) overrides.distinct() else baseDomains
         if (overrides.isNotEmpty()) {
             remoteDomains = merged
@@ -111,15 +110,13 @@ internal object VegaMoviesSite {
         }
         val withYear = seasonPosts.filter { PlayNet.yearMatches(it.post_title ?: "", res.matchYear) }
         val rest = seasonPosts.filter { it !in withYear }
-        // a seasonless post only helps when it is a series itself, otherwise
-        // the request lands on some movie that shares the name
+
         val seasonless = matched.filter {
             PlayNet.seasonsOf(it.post_title ?: "") == null && PlayNet.isSeriesPost(it.post_title)
         }
         return withYear + rest + seasonless
     }
 
-    // credits sometimes lead the name, "Netflix Bridgerton (Season 1-3)"
     private val creditLead = Regex(
         """^(?:netflix|amazonprime|amazon|jiocinema|jiohotstar|jio|hotstar|sonyliv|sony|zee5|zee|""" +
             """disneyplus|disney|appletv|apple|hbo|max|paramount|peacock|hulu|voot|mxplayer|mx|""" +
@@ -147,8 +144,7 @@ internal object VegaMoviesSite {
         }
         if (!stripped.startsWith(base)) return false
         val rest = stripped.substring(base.length)
-        // streaming credits and release years sit between the name and the
-        // season line, a marker still has to show up close behind the name
+
         return rest.isEmpty() || Regex("""season|s\d|part|chapter|vol""").containsMatchIn(rest.take(40))
     }
 
@@ -174,8 +170,6 @@ internal object VegaMoviesSite {
         val seasons = mutableListOf<SeasonBlock>()
         val movieGroups = mutableListOf<QualityGroup>()
 
-        // layouts differ per post: "Season 8 ... 480p" can sit in any heading
-        // level, some posts use a lone season line with quality lines below it
         val seasonMark = Regex("""(?i)season\s*(\d{1,2})|part\s*(\d{1,2})|\bS(\d{1,2})\b""")
         val skipHead = Regex("""(?i)info|synopsis|screenshot|comment|winding""")
 
@@ -193,10 +187,9 @@ internal object VegaMoviesSite {
         var openSeason: SeasonBlock? = null
         for (head in content.select("h1, h2, h3, h4, h5")) {
             val label = head.text().replace(Regex("""\s+"""), " ").trim()
-            // title and intro lines name the whole post, not one quality
+
             if (label.isBlank() || skipHead.containsMatchIn(label)) continue
-            // a download heading that names exactly one quality is the
-            // button line itself, the rest name the whole post
+
             val qualityCount = qualityRegex.findAll(label).count()
             if (label.contains("Download", true) && qualityCount != 1) continue
             val m = seasonMark.find(label)
@@ -213,8 +206,7 @@ internal object VegaMoviesSite {
                     openSeason = null
                 }
                 num != null -> {
-                    // some posts name the season on its own line with the
-                    // buttons right below and no quality word at all
+
                     val block = blockFor(num, label)
                     val group = QualityGroup(label)
                     groupsBelow(head, group)
@@ -463,8 +455,6 @@ internal object VegaMoviesSite {
         return out.distinctBy { it.url }
     }
 
-    // vegadrive gate keeps a laravel session, the bridge needs those cookies
-    // before download-link answers
     private suspend fun vegadriveSkydrop(url: String): Server? {
         val page = try {
             app.get(url, headers = PlayNet.browserHeaders("https://nexdrive.beer/"), timeout = 20L)
@@ -562,8 +552,6 @@ internal object VegaMoviesSite {
 
     private val filePressId = Regex("""/file/([a-f0-9]{16,40})""")
 
-    // the filebee api died, its ids answer on the filepress domain now,
-    // dotflix shares moved behind a turnstile so only the index task answers
     private suspend fun filepressDirect(url: String): String? {
         val id = filePressId.find(url)?.groupValues?.get(1) ?: return null
         for (base in listOf("https://new4.filepress.lat", "https://filebee.xyz")) {
@@ -714,16 +702,13 @@ internal object VegaMoviesSite {
                 ranked = pickPosts(posts, res)
                 if (ranked.isNotEmpty()) break
             }
-            // mirrors of the same post answer on one page, trying them twice
-            // only burns time
+
             val unique = ranked.distinctBy { it.permalink?.substringAfterLast("download") ?: it.permalink }
             if (unique.isEmpty()) return
 
             val claimed = ConcurrentHashMap.newKeySet<String>()
             val seenUrls = ConcurrentHashMap.newKeySet<String>()
 
-            // presigned cdn links answer or the host is gone, probing them
-            // only stalls the first links
             val trustedCdn = Regex(
                 """(?i)\.r2\.dev|\.r2\.cloudflarestorage\.com|pixeldrain\.dev/api|""" +
                     """googleusercontent\.com"""
@@ -758,8 +743,6 @@ internal object VegaMoviesSite {
                 }.orEmpty()
             }
 
-            // series pages chain two drive hops before a playable url shows up,
-            // walking them one by one burns the site budget on slow networks
             suspend fun walkTargets(targets: List<Pair<String, String>>, tier: Int, info: String, dv: Boolean) {
                 coroutineScope {
                     val gate = Semaphore(4)
@@ -783,8 +766,6 @@ internal object VegaMoviesSite {
                 }
             }
 
-            // pages age out or their buttons move behind a join gate, the next
-            // candidate post still carries the same files
             for (post0 in unique.take(3)) {
                 val permalink = post0.permalink?.takeIf { it.isNotBlank() } ?: continue
                 val domain = post0.domain.ifBlank {
@@ -811,8 +792,7 @@ internal object VegaMoviesSite {
                         else -> emptyList()
                     }
                 } else {
-                    // "Part 1" in a movie title parses as one fake season, the
-                    // post is still a movie when no series words show up
+
                     if (detail.movieGroups.isEmpty() && detail.seasons.isNotEmpty() &&
                         !PlayNet.isSeriesPost(post0.post_title ?: "")
                     ) {

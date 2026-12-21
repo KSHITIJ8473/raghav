@@ -26,6 +26,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.raghav.donation.DonationManager
+import java.util.concurrent.ConcurrentHashMap
 
 class Play4uProvider : MainAPI() {
 
@@ -63,6 +64,28 @@ class Play4uProvider : MainAPI() {
         "genre=war" to "War"
     )
 
+    private val unlockedPages = ConcurrentHashMap<String, Play4uApi.Unlocked>()
+
+    private fun unlockCached(url: String, html: String): Play4uApi.Unlocked {
+        unlockedPages[url]?.let { return it }
+        val vars = Play4uApi.unlockedVars(html)
+        if (unlockedPages.size > 64) unlockedPages.clear()
+        unlockedPages[url] = vars
+        return vars
+    }
+
+    private fun mirrors(url: String, hosts: List<String>): List<String> {
+        if (hosts.isEmpty()) return emptyList()
+        val rest = url.removePrefix("https://").removePrefix("http://")
+        val host = rest.substringBefore('/')
+        val path = rest.substringAfter('/', "")
+        if (host.isEmpty() || path.isEmpty()) return emptyList()
+        return hosts.mapNotNull { raw ->
+            val alt = raw.removePrefix("https://").removePrefix("http://").trimEnd('/')
+            if (alt.isEmpty() || alt == host) null else "https://$alt/$path"
+        }.distinct()
+    }
+
     private fun parseFilters(data: String): Map<String, String> {
         val out = mutableMapOf<String, String>()
         for (pair in data.split('&')) {
@@ -90,8 +113,6 @@ class Play4uProvider : MainAPI() {
         }
     }
 
-    // the site api answers an empty query with nothing unless a facet rides
-    // along, so the mixed row merges the movie and series listings
     private suspend fun mixedPage(page: Int): HomePageResponse? {
         val movies = Play4uApi.search(null, page, type = "movie") ?: return null
         val series = Play4uApi.search(null, page, type = "series")
@@ -145,8 +166,6 @@ class Play4uProvider : MainAPI() {
             .maxOrNull()
     }
 
-    // site relative paths resolve against the site itself, a network path
-    // rides the site scheme, anything else cannot be played
     private fun usableLink(raw: String): String? {
         return when {
             raw.startsWith("https://") || raw.startsWith("http://") -> raw
@@ -156,16 +175,26 @@ class Play4uProvider : MainAPI() {
         }
     }
 
-    private fun toEpisode(seasonNo: Int, info: EpisodeInfo, sealKey: String): Episode? {
+    private fun toEpisode(
+        seasonNo: Int,
+        info: EpisodeInfo,
+        sealKey: String,
+        series: SeriesPayload
+    ): Episode? {
         val number = info.number ?: return null
-        val streamUrl = usableLink(Play4uApi.unseal(info.hls, sealKey)) ?: return null
+        val streamUrl = usableLink(Play4uApi.unseal(info.hls, sealKey))
+        val pagePath = if (streamUrl == null) series.episodePath(seasonNo, number) else null
+        if (streamUrl == null && pagePath == null) return null
         val top = maxHeight(info.qualities)
         val audio = info.languages.orEmpty()
             .mapNotNull { l -> l.name?.takeIf { it.isNotBlank() } }
         val ref = EpisodeRef(
             u = streamUrl,
             q = top?.toString(),
-            a = audio.joinToString("/").takeIf { it.isNotBlank() }
+            a = audio.joinToString("/").takeIf { it.isNotBlank() },
+            p = pagePath,
+            s = seasonNo,
+            e = number
         ).toJson()
         return newEpisode(ref) {
             this.season = seasonNo
@@ -181,11 +210,14 @@ class Play4uProvider : MainAPI() {
         Play4uApi.refreshDomain()
         mainUrl = Play4uApi.MAIN_URL
         val html = Play4uApi.page(url) ?: return null
+        val vars = unlockCached(url, html)
+        val sealKey = Play4uApi.sealKeyOf(html)
 
         if (url.contains("/watch/")) {
-            val play = Play4uApi.playVar(html)
-            val item = play?.item
-            if (play?.ok != true || item == null || play.streams.isEmpty()) return null
+            val play = vars.play ?: return null
+            val item = play.item ?: return null
+            if (play.ok != true) return null
+            if (play.streams.isEmpty() && item.video_url.isNullOrBlank()) return null
             val response = newMovieLoadResponse(item.title ?: "Unknown", url, TvType.Movie, url) {
                 this.posterUrl = item.poster_url?.takeIf { it.startsWith("http") }
                 this.backgroundPosterUrl = item.cover_url?.takeIf { it.startsWith("http") }
@@ -207,18 +239,13 @@ class Play4uProvider : MainAPI() {
             return response
         }
 
-        val series = Play4uApi.seriesVar(html) ?: return null
-        val sealKey = Play4uApi.sealKeyOf(html)
+        val series = vars.series ?: return null
         val episodes = mutableListOf<Episode>()
-        var emitted = false
         for ((key, season) in series.seasons) {
             val seasonNo = season.number ?: key.toIntOrNull() ?: continue
-            val list = season.episodes.values.mapNotNull { toEpisode(seasonNo, it, sealKey) }
-            if (list.isEmpty()) continue
-            episodes.addAll(list)
-            emitted = true
+            episodes.addAll(season.episodes.values.mapNotNull { toEpisode(seasonNo, it, sealKey, series) })
         }
-        if (!emitted) return null
+        if (episodes.isEmpty()) return null
 
         return newTvSeriesLoadResponse(series.title ?: "Unknown", url, TvType.TvSeries, episodes) {
             this.posterUrl = series.poster?.takeIf { it.startsWith("http") }
@@ -235,8 +262,7 @@ class Play4uProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // an episode click arrives as the ref json built during load, so the
-        // stream url never needs a second page fetch
+
         val ref = try {
             parseJson<EpisodeRef>(data)
         } catch (e: Exception) {
@@ -246,15 +272,32 @@ class Play4uProvider : MainAPI() {
             emitLink("Play4u", ref.u, ref.q, ref.a, callback)
             return true
         }
+        if (ref?.p != null) {
+            val html = Play4uApi.page(ref.p) ?: return false
+            val vars = unlockCached(ref.p, html)
+            val sealKey = Play4uApi.sealKeyOf(html)
+            val episode = vars.series?.seasons?.get(ref.s?.toString())
+                ?.episodes?.get(ref.e?.toString())
+            val link = usableLink(Play4uApi.unseal(episode?.hls, sealKey))
+                ?: usableLink(Play4uApi.unseal(vars.play?.streams?.firstOrNull()?.m3u8_url, sealKey))
+                ?: usableLink(vars.play?.item?.video_url.orEmpty())
+                ?: return false
+            val audio = episode?.languages.orEmpty()
+                .mapNotNull { l -> l.name?.takeIf { it.isNotBlank() } }
+                .joinToString("/")
+                .takeIf { it.isNotBlank() }
+            emitLink("Play4u", link, maxHeight(episode?.qualities)?.toString(), audio, callback)
+            return true
+        }
 
         val html = Play4uApi.page(data) ?: return false
-        val play = Play4uApi.playVar(html) ?: return false
+        val vars = unlockCached(data, html)
+        val play = vars.play ?: return false
         if (play.ok != true) return false
         val sealKey = Play4uApi.sealKeyOf(html)
         var emitted = false
         for (stream in play.streams) {
-            // a page that ships the plain path plus its cdn domain still
-            // resolves without the sealed url
+
             val link = usableLink(Play4uApi.unseal(stream.m3u8_url, sealKey))
                 ?: stream.let {
                     val host = it.domain_name?.takeIf { d -> d.isNotBlank() }
@@ -262,15 +305,24 @@ class Play4uProvider : MainAPI() {
                     if (host != null && path != null) "https://$host$path" else null
                 }
             if (link == null) continue
+            val label = stream.label?.takeIf { it.isNotBlank() } ?: "Play4u"
             val audio = stream.languages.orEmpty()
                 .mapNotNull { l -> l.name?.takeIf { it.isNotBlank() } }
-            emitLink(
-                stream.label?.takeIf { it.isNotBlank() } ?: "Play4u",
-                link,
-                maxHeight(stream.qualities)?.toString(),
-                audio.joinToString("/").takeIf { it.isNotBlank() },
-                callback
-            )
+                .joinToString("/")
+                .takeIf { it.isNotBlank() }
+            val quality = maxHeight(stream.qualities)?.toString()
+            emitLink(label, link, quality, audio, callback)
+            mirrors(link, play.rv).forEachIndexed { index, mirror ->
+                emitLink("$label Mirror ${index + 2}", mirror, quality, audio, callback)
+            }
+            emitted = true
+        }
+        if (!emitted) {
+            val link = usableLink(play.item?.video_url.orEmpty()) ?: return false
+            emitLink("Play4u", link, null, null, callback)
+            mirrors(link, play.rv).forEachIndexed { index, mirror ->
+                emitLink("Play4u Mirror ${index + 2}", mirror, null, null, callback)
+            }
             emitted = true
         }
         return emitted

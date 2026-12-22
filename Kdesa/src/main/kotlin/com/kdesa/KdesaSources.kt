@@ -281,19 +281,21 @@ class KdesaSources(private val parent: String) {
             val url = playableUrl(stream.url) ?: playableUrl(stream.proxyUrl) ?: return@mapNotNull null
             val display = stream.provider?.takeIf { it.isNotBlank() } ?: providerName
             val trackName = stream.name?.takeIf { it.isNotBlank() }
-            val label = stream.label?.takeIf { it.isNotBlank() }
+            val bigBang = provider.equals("bigbang", true) || providerName.contains("bigbang", true)
+            var label = stream.label?.takeIf { it.isNotBlank() }
                 ?: if (trackName != null) "$display \u00b7 $trackName" else display
-            val quality = qualityFromUrl(url)
+            if (bigBang && !label.contains("1080p", true)) label = "$label 1080p"
+            var quality = qualityFromUrl(url)
                 .takeIf { it != Qualities.Unknown.value }
                 ?: qualityFromHeight(maxRes).takeIf { it != Qualities.Unknown.value }
                 ?: qualityFromLabel(label)
+            if (bigBang) quality = qualityFromHeight(1080)
             val linkType = if (stream.type?.equals("mp4", true) == true) {
                 ExtractorLinkType.VIDEO
             } else {
                 ExtractorLinkType.M3U8
             }
-            val proxy = provider.equals("bigbang", true) || providerName.contains("bigbang", true)
-            StreamRef(label, url, quality, linkType, proxy)
+            StreamRef(label, url, quality, linkType, bigBang)
         }
         return ProviderResult(streams, parsed.subtitles.orEmpty())
     }

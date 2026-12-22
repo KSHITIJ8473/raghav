@@ -335,14 +335,16 @@ class KdesaSources(private val parent: String) {
             label: String,
             rawUrl: String?,
             type: ExtractorLinkType = ExtractorLinkType.M3U8,
-            proxy: Boolean = false
+            proxy: Boolean = false,
+            quality: Int? = null
         ) {
             val url = playableUrl(rawUrl) ?: return
-            streams.add(StreamRef(label, url, qualityFromUrl(url), type, proxy))
+            streams.add(StreamRef(label, url, quality ?: qualityFromUrl(url), type, proxy))
         }
 
-        addStream("BigBang 1", meta.bigbangUrl, proxy = true)
-        addStream("BigBang 2", meta.bigbangFallback, proxy = true)
+        // the master tops out at 1080p, tag it so the player sorts it first
+        addStream("BigBang 1 1080p", meta.bigbangUrl, proxy = true, quality = qualityFromHeight(1080))
+        addStream("BigBang 2 1080p", meta.bigbangFallback, proxy = true, quality = qualityFromHeight(1080))
         addStream("Vexon", meta.vexonUrl)
         addStream("Evion", meta.evionUrl)
         addStream(

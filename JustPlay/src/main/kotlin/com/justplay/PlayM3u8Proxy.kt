@@ -36,11 +36,14 @@ object PlayM3u8Proxy {
         "Referer" to "https://embed.vidrift.net/"
     )
 
+    // sites sharing this proxy pass a tag so identical masters from two
+    // sites don't collapse into one link when the player dedupes by url
     @Synchronized
-    fun register(masterUrl: String): String? {
+    fun register(masterUrl: String, tag: String? = null): String? {
         val port = ensureRunning()
         if (port == 0) return null
-        return "http://127.0.0.1:$port/${encode(masterUrl)}/master.m3u8"
+        val middle = if (tag.isNullOrBlank()) encode(masterUrl) else "$tag/${encode(masterUrl)}"
+        return "http://127.0.0.1:$port/$middle/master.m3u8"
     }
 
     @Synchronized
@@ -78,17 +81,20 @@ object PlayM3u8Proxy {
                 if (line.isEmpty()) break
             }
             val segments = rawPath.substringBefore("?").split("/").filter { it.isNotEmpty() }
+            val masterAt = segments.indexOf("master.m3u8")
+            val playlistAt = segments.indexOf("p")
             when {
-                segments.size == 2 && segments[1] == "master.m3u8" -> {
-                    val master = decode(segments[0]) ?: return send404(conn)
+                masterAt >= 1 && masterAt == segments.lastIndex -> {
+                    val master = decode(segments[masterAt - 1]) ?: return send404(conn)
                     val body = fetch(master) ?: return send404(conn)
+                    val prefix = segments.subList(0, masterAt).joinToString("/")
                     val rewritten = rewriteMaster(body, master) {
-                        "/${segments[0]}/p/${encode(it)}"
+                        "/$prefix/p/${encode(it)}"
                     }
                     sendBytes(conn, rewritten.toByteArray(Charsets.UTF_8))
                 }
-                segments.size == 3 && segments[1] == "p" -> {
-                    val target = decode(segments[2]) ?: return send404(conn)
+                playlistAt >= 1 && playlistAt == segments.lastIndex - 1 -> {
+                    val target = decode(segments.last()) ?: return send404(conn)
                     val body = fetch(target) ?: return send404(conn)
                     sendBytes(conn, rewriteMedia(body, target).toByteArray(Charsets.UTF_8))
                 }

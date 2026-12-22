@@ -216,7 +216,7 @@ object MMVidrift {
                 newExtractorLink(
                     "$labelPrefix Vidrift",
                     "$labelPrefix Vidrift $tag",
-                    url,
+                    MMVidriftProxy.register(url) ?: url,
                     type = ExtractorLinkType.M3U8,
                 ) {
                     this.headers = streamHeaders

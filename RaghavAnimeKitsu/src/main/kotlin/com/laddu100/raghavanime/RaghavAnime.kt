@@ -521,14 +521,6 @@ class RaghavAnime : MainAPI() {
                 val anipm = RaghavAniPM()
                 anipm.loadLinksByAnilistId(aniId, title, jpTitle, episode, isDub, subs, callback)
             },
-            "Senshi" to {
-                val epData = SourceCache.episodeData("Senshi", animeKey, isDub, episode) {
-                    resolveSenshi(searchTitles, targetTitles, episode, isDub, linkData.year)
-                }
-                if (epData != null) {
-                    RaghavSenshi().loadLinks(epData, false, subs, callback)
-                }
-            },
             "AniNami" to {
                 if (aniId > 0) {
                     val epData = SourceCache.episodeData("AniNami", animeKey, isDub, episode) {
@@ -735,11 +727,6 @@ class RaghavAnime : MainAPI() {
             RaghavPerf.inBackground {
                 delay(750)
                 val warmWebViews = RaghavPerf.allowsWebViewWarmup()
-                if (warmWebViews) {
-                    launch {
-                        try { RaghavSenshiVhost.warmup() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-                    }
-                }
                 for (isDub in listOf(false, true)) {
                     if (!isActive) return@inBackground
                     val tasks = mutableListOf<suspend () -> Unit>(
@@ -748,7 +735,6 @@ class RaghavAnime : MainAPI() {
                         { warmSource("AniKoto", animeKey, isDub) { resolveAniKoto(titles, targets, null, isDub, year)?.episodes } },
                         { warmSource("GoTaku", animeKey, isDub) { resolveGoTaku(titles, targets, null, isDub, year)?.episodes } },
                         { warmSource("Xanime", animeKey, isDub) { resolveXanime(titles, targets, null, isDub, year)?.episodes } },
-                        { warmSource("Senshi", animeKey, isDub) { resolveSenshi(titles, targets, null, isDub, year)?.episodes } },
                         { warmSource("AniSuge", animeKey, isDub) { resolveAniSuge(titles, targets, null, isDub, year)?.episodes } },
                         { warmSource("AniLight", animeKey, isDub) { resolveAniLight(aniId, titles, targets, null, isDub, year)?.episodes } }
                     )
@@ -816,14 +802,6 @@ class RaghavAnime : MainAPI() {
             doSearch = { gotaku.search(it) },
             doLoad = { gotaku.load(it) as? com.lagradost.cloudstream3.AnimeLoadResponse },
             sourceTag = "GoTaku")
-    }
-
-    private suspend fun resolveSenshi(titles: List<String>, targets: List<String>, episode: Int?, isDub: Boolean, year: Int?): SourceCache.Match? {
-        val senshi = RaghavSenshi()
-        return findEpisodeMap(titles, targets, episode, isDub, year,
-            doSearch = { senshi.search(it) },
-            doLoad = { senshi.load(it) as? com.lagradost.cloudstream3.AnimeLoadResponse },
-            sourceTag = "Senshi")
     }
 
     private suspend fun resolveXanime(titles: List<String>, targets: List<String>, episode: Int?, isDub: Boolean, year: Int?): SourceCache.Match? {

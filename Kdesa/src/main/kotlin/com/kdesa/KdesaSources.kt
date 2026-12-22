@@ -117,7 +117,8 @@ private data class StreamRef(
     val label: String,
     val url: String,
     val quality: Int,
-    val type: ExtractorLinkType
+    val type: ExtractorLinkType,
+    val proxy: Boolean = false
 )
 
 private data class ProviderResult(
@@ -291,7 +292,8 @@ class KdesaSources(private val parent: String) {
             } else {
                 ExtractorLinkType.M3U8
             }
-            StreamRef(label, url, quality, linkType)
+            val proxy = provider.equals("bigbang", true) || providerName.contains("bigbang", true)
+            StreamRef(label, url, quality, linkType, proxy)
         }
         return ProviderResult(streams, parsed.subtitles.orEmpty())
     }
@@ -329,13 +331,18 @@ class KdesaSources(private val parent: String) {
         val streams = mutableListOf<StreamRef>()
         val subtitleTracks = mutableListOf<SubTrack>()
 
-        fun addStream(label: String, rawUrl: String?, type: ExtractorLinkType = ExtractorLinkType.M3U8) {
+        fun addStream(
+            label: String,
+            rawUrl: String?,
+            type: ExtractorLinkType = ExtractorLinkType.M3U8,
+            proxy: Boolean = false
+        ) {
             val url = playableUrl(rawUrl) ?: return
-            streams.add(StreamRef(label, url, qualityFromUrl(url), type))
+            streams.add(StreamRef(label, url, qualityFromUrl(url), type, proxy))
         }
 
-        addStream("BigBang 1", meta.bigbangUrl)
-        addStream("BigBang 2", meta.bigbangFallback)
+        addStream("BigBang 1", meta.bigbangUrl, proxy = true)
+        addStream("BigBang 2", meta.bigbangFallback, proxy = true)
         addStream("Vexon", meta.vexonUrl)
         addStream("Evion", meta.evionUrl)
         addStream(
@@ -386,8 +393,13 @@ class KdesaSources(private val parent: String) {
 
         for (stream in streams) {
             if (!seenLinks.add(stream.url)) continue
+            val playUrl = if (stream.proxy && stream.type == ExtractorLinkType.M3U8) {
+                KdesaProxy.register(stream.url) ?: stream.url
+            } else {
+                stream.url
+            }
             callback.invoke(
-                newExtractorLink(source = "KDesa", name = stream.label, url = stream.url, type = stream.type) {
+                newExtractorLink(source = "KDesa", name = stream.label, url = playUrl, type = stream.type) {
                     this.referer = MEDIA_REFERER
                     this.headers = browserHeaders(MEDIA_REFERER)
                     this.quality = stream.quality

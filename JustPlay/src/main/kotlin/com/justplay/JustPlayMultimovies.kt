@@ -1396,7 +1396,7 @@ internal object MmVidrift {
                 newExtractorLink(
                     "$labelPrefix Vidrift",
                     "$labelPrefix Vidrift $tag",
-                    url,
+                    PlayM3u8Proxy.register(url) ?: url,
                     type = ExtractorLinkType.M3U8,
                 ) {
                     this.headers = streamHeaders

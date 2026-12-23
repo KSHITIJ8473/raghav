@@ -292,7 +292,10 @@ internal object SevenMoviesSite {
             val bigBang = provider.equals("bigbang", true) || providerName.contains("bigbang", true)
             var label = stream.label?.takeIf { it.isNotBlank() }
                 ?: if (trackName != null) "$display \u00b7 $trackName" else display
-            if (bigBang && !label.contains("1080p", true)) label = "$label 1080p"
+            if (bigBang) {
+                if (!label.contains("multi audio", true)) label = "$label MULTI AUDIO"
+                if (!label.contains("1080p", true)) label = "$label 1080p"
+            }
             var quality = qualityFromUrl(url)
                 .takeIf { it != Qualities.Unknown.value }
                 ?: qualityFromHeight(maxRes).takeIf { it != Qualities.Unknown.value }
@@ -354,9 +357,8 @@ internal object SevenMoviesSite {
             streams.add(SevenStreamRef(label, url, quality ?: qualityFromUrl(url), type, proxy))
         }
 
-        // the master tops out at 1080p, tag it so the player sorts it first
-        addStream("BigBang 1 1080p", meta.bigbangUrl, proxy = true, quality = qualityFromHeight(1080))
-        addStream("BigBang 2 1080p", meta.bigbangFallback, proxy = true, quality = qualityFromHeight(1080))
+        addStream("BigBang 1 MULTI AUDIO 1080p", meta.bigbangUrl, proxy = true, quality = qualityFromHeight(1080))
+        addStream("BigBang 2 MULTI AUDIO 1080p", meta.bigbangFallback, proxy = true, quality = qualityFromHeight(1080))
         addStream("Vexon", meta.vexonUrl)
         addStream("Evion", meta.evionUrl)
         addStream(

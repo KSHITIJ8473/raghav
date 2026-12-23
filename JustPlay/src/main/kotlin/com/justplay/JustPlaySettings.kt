@@ -631,6 +631,31 @@ object JustPlaySettings {
             streamRow = rowSt
             body.addView(rowSt)
 
+            val noteRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(ctx, 4), dp(ctx, 10), dp(ctx, 4), dp(ctx, 2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            noteRow.addView(TextView(ctx).apply {
+                text = "!"
+                setTextColor(TEXT)
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setTypeface(typeface, Typeface.BOLD)
+                background = shape(ACCENT, 9, ctx)
+            }, LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18)).apply {
+                rightMargin = dp(ctx, 8)
+            })
+            noteRow.addView(TextView(ctx).apply {
+                text = "Note - many stream only sources also support downloading, turn both on if required"
+                setTextColor(SUBTEXT)
+                textSize = 11f
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            body.addView(noteRow)
+
             val dlRef = dlSwitch
             val streamRef = streamSwitch
             body.addView(saveAndRestartButton(ctx) {

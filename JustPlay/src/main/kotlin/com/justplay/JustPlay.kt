@@ -109,7 +109,8 @@ class JustPlay : MainAPI() {
             SiteRow("movy", "Movy", "Multi language streams"),
             SiteRow("movielinkbd", "MovieLinkBD", "Movies and series download servers"),
             SiteRow("play4u", "Play4u", "Multi language movies and series"),
-            SiteRow("7movies", "7Movies", "Multi source streams")
+            SiteRow("7movies", "7Movies", "Multi source streams"),
+            SiteRow("cno", "Cno", "Server 21 streams")
         )
 
         private val tmdbRows = listOf(
@@ -569,6 +570,7 @@ class JustPlay : MainAPI() {
         )
 
         val allSites = listOf(
+            SiteEntry("cno") { r, s, c -> CnoSite.invoke(r, s, c) },
             SiteEntry("netnaija") { r, s, c -> NetNaijaSite.invoke(r, s, c) },
             SiteEntry("vegamovies") { r, s, c -> VegaMoviesSite.invoke(r, s, c) },
             SiteEntry("hdhub4u") { r, s, c -> HdHub4uSite.invoke(r, s, c) },

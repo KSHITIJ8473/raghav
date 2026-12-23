@@ -110,7 +110,7 @@ class JustPlay : MainAPI() {
             SiteRow("movielinkbd", "MovieLinkBD", "Movies and series download servers"),
             SiteRow("play4u", "Play4u", "Multi language movies and series"),
             SiteRow("7movies", "7Movies", "Multi source streams"),
-            SiteRow("cno", "Cno", "Server 21 streams")
+            SiteRow("cno", "Cno", "High quality streams from Cno")
         )
 
         private val tmdbRows = listOf(

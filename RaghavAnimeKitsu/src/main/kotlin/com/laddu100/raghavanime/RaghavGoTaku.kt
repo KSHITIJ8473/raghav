@@ -276,6 +276,7 @@ class RaghavGoTaku : MainAPI() {
         }
         return newAnimeSearchResponse(name, "$mainUrl/title/$id", tvType) {
             this.posterUrl = poster
+            this.otherName = this@toSearchResponse.name_romaji
             this.year = this@toSearchResponse.year
             val subCount = this@toSearchResponse.episodes?.latest_sub
             val dubCount = this@toSearchResponse.episodes?.latest_dub

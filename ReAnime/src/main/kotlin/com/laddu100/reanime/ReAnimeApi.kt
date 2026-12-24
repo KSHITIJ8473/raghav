@@ -108,11 +108,15 @@ object ReAnimeApi {
         anilistId: Int?,
         tmdbId: Int?,
         season: Int?,
-        episode: Int
+        episode: Int,
+        malId: Int? = null
     ): List<FlixServer> {
+        val mal = if (malId != null && malId > 0) "mal=$malId" else null
         val path = when {
-            anilistId != null && anilistId > 0 -> "/api/flix/$anilistId/$episode"
-            tmdbId != null && tmdbId > 0 -> "/api/flix/0/$episode?tmdb=$tmdbId&season=${season ?: 1}"
+            anilistId != null && anilistId > 0 ->
+                "/api/flix/$anilistId/$episode" + (mal?.let { "?$it" } ?: "")
+            tmdbId != null && tmdbId > 0 ->
+                "/api/flix/0/$episode?tmdb=$tmdbId&season=${season ?: 1}" + (mal?.let { "&$it" } ?: "")
             else -> return emptyList()
         }
         val body = getJson(path, BROWSER_HEADERS + mapOf("Referer" to "$mainUrl/watch/"))

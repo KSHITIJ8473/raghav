@@ -1,4 +1,4 @@
-version = 101
+version = 103
 
 android {
     buildFeatures {
@@ -13,7 +13,7 @@ dependencies {
 cloudstream {
     language = "en"
     description = "ONE STOP SOLUTION FOR ANIME(SUB,DUB,hardsub) collection of best sources"
-    authors = listOf("raghav")
+    authors = listOf("KSHITIJ8473")
 
     status = 1
     tvTypes = listOf(

@@ -38,8 +38,9 @@ object SourceCache {
         lock.withLock {
             val cached = cache[k]
             if (cached != null && cached.fresh()) {
+                if (episode in cached.absent) return null
                 cached.episodes[episode]?.let { return it }
-                if (cached.episodes.isEmpty() || episode in cached.absent) return null
+                if (cached.episodes.isEmpty()) return null
             }
             // resolvers throw on timeouts and unreachable sites, so a null here
             // means every alias search answered and the title is truly absent

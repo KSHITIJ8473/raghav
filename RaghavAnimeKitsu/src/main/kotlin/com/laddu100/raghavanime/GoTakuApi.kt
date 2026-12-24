@@ -159,6 +159,7 @@ object GoTakuApi {
         val url: String? = null,
         val watch_url: String? = null,
         val name: String? = null,
+        val name_romaji: String? = null,
         val poster_url: String? = null,
         val backdrop_url: String? = null,
         val synopsis: String? = null,

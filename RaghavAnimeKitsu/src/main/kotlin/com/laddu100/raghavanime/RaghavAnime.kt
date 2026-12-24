@@ -554,7 +554,7 @@ class RaghavAnime : MainAPI() {
             "ReAnime" to {
                 if (aniId > 0) {
                     val reanime = RaghavReAnime()
-                    reanime.loadLinksByAnilistId(aniId, episode, isDub, subs, callback)
+                    reanime.loadLinksByAnilistId(aniId, episode, isDub, subs, callback, malId = linkData.malId)
                 }
             },
             "Anv" to {
@@ -686,6 +686,16 @@ class RaghavAnime : MainAPI() {
         Regex("""season\s*(\d+)""").find(lower)?.let {
             return it.groupValues[1].toIntOrNull()
         }
+        Regex("""season\s*([ivx]+)\b""").find(lower)?.let {
+            return romanToInt(it.groupValues[1])
+        }
+        mapOf(
+            "first" to 1, "second" to 2, "third" to 3, "fourth" to 4,
+            "fifth" to 5, "sixth" to 6, "seventh" to 7, "eighth" to 8,
+            "ninth" to 9, "tenth" to 10, "eleventh" to 11, "twelfth" to 12
+        ).entries.firstOrNull { lower.contains("${it.key} season") }?.let {
+            return it.value
+        }
         Regex("""\bs(\d+)\b""").find(lower)?.let {
             return it.groupValues[1].toIntOrNull()
         }
@@ -697,6 +707,10 @@ class RaghavAnime : MainAPI() {
         }
         Regex("""\s+([ivx]+)\s*$""").find(lower)?.let {
             return romanToInt(it.groupValues[1])
+        }
+        Regex("""\s+(\d{1,2})\s*$""").find(lower)?.let {
+            val value = it.groupValues[1].toIntOrNull()
+            if (value != null && value in 1..12) return value
         }
         return null
     }
@@ -798,10 +812,75 @@ class RaghavAnime : MainAPI() {
 
     private suspend fun resolveGoTaku(titles: List<String>, targets: List<String>, episode: Int?, isDub: Boolean, year: Int?): SourceCache.Match? {
         val gotaku = RaghavGoTaku()
-        return findEpisodeMap(titles, targets, episode, isDub, year,
-            doSearch = { gotaku.search(it) },
-            doLoad = { gotaku.load(it) as? com.lagradost.cloudstream3.AnimeLoadResponse },
-            sourceTag = "GoTaku")
+        val epKey = if (isDub) DubStatus.Dubbed else DubStatus.Subbed
+        val cleanedTargets = targets.map { cleanTitle(it) }
+        val targetSeasonNum = targets.firstNotNullOfOrNull { extractSeasonNumber(it) }
+
+        // gotaku lists every season as its own title, so an entry from
+        // another season must never answer for this one
+        val searches = if (titles.isEmpty()) {
+            emptyList()
+        } else {
+            coroutineScope {
+                titles.map { t ->
+                    async {
+                        searchTitle(t) { q -> gotaku.search(q) }
+                    }
+                }.awaitAll()
+            }
+        }
+        val anySearchFailed = searches.any { it == null }
+
+        data class Cand(val result: SearchResponse, val score: Int)
+
+        val candidates = mutableListOf<Cand>()
+        for (results in searches) {
+            for (r in results.orEmpty()) {
+                val nameScore = titleMatchScore(cleanTitle(r.name), cleanedTargets)
+                val otherName = (r as? AnimeSearchResponse)?.otherName
+                val otherScore = otherName?.let { titleMatchScore(cleanTitle(it), cleanedTargets) } ?: 0
+                val score = maxOf(nameScore, otherScore)
+                if (score == 0) continue
+                val candSeason = extractSeasonNumber(r.name)
+                    ?: otherName?.let { extractSeasonNumber(it) }
+                val seasonOk = when {
+                    targetSeasonNum != null && candSeason != null -> candSeason == targetSeasonNum
+                    targetSeasonNum != null -> targetSeasonNum == 1 && score == 2
+                    candSeason != null -> candSeason == 1
+                    else -> true
+                }
+                if (!seasonOk) continue
+                var total = score * 10
+                val candYear = (r as? AnimeSearchResponse)?.year
+                if (year != null && candYear != null && Math.abs(candYear - year) <= 1) total += 5
+                candidates.add(Cand(r, total))
+            }
+        }
+        val ordered = candidates.distinctBy { it.result.url }.sortedByDescending { it.score }
+
+        var fallback: Map<Int, String>? = null
+        var loadTried = 0
+        var openedAny = false
+        for (cand in ordered) {
+            loadTried++
+            val loadResult = try {
+                gotaku.load(cand.result.url) as? com.lagradost.cloudstream3.AnimeLoadResponse
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                null
+            } ?: continue
+            openedAny = true
+            val map = episodeMap(loadResult.episodes?.get(epKey)) ?: continue
+            if (fallback == null) fallback = map
+            if (episode == null || map.containsKey(episode)) {
+                return SourceCache.Match(map, episode != null)
+            }
+        }
+        if (fallback != null) return SourceCache.Match(fallback, false)
+        if ((loadTried > 0 && !openedAny) || anySearchFailed) {
+            throw IllegalStateException("GoTaku is unreachable right now")
+        }
+        return null
     }
 
     private suspend fun resolveXanime(titles: List<String>, targets: List<String>, episode: Int?, isDub: Boolean, year: Int?): SourceCache.Match? {
@@ -967,14 +1046,15 @@ class RaghavAnime : MainAPI() {
         year: Int?,
         doSearch: suspend (String) -> List<SearchResponse>,
         doLoad: suspend (String) -> com.lagradost.cloudstream3.AnimeLoadResponse?,
-        sourceTag: String = "Source"
+        sourceTag: String = "Source",
+        strictSeason: Boolean = false
     ): SourceCache.Match? {
         val cleanedTargets = targetTitles.map { cleanTitle(it) }
         val epKey = if (isDub) DubStatus.Dubbed else DubStatus.Subbed
 
         val targetSeasonNum = targetTitles.firstNotNullOfOrNull { extractSeasonNumber(it) }
 
-        data class Candidate(val combinedScore: Int, val titleScore: Int, val result: SearchResponse)
+        data class Candidate(val combinedScore: Int, val titleScore: Int, val result: SearchResponse, val seasonMatches: Boolean)
 
         // every alias is searched at once so a slow site does not stall the rest
         val searches = if (searchTitles.isEmpty()) {
@@ -1003,7 +1083,13 @@ class RaghavAnime : MainAPI() {
                 val seasonScore = if (targetSeasonNum != null && candSeasonNum == targetSeasonNum) 1 else 0
 
                 val combinedScore = titleScore * 10 + yearScore * 5 + seasonScore * 3
-                allCandidates.add(Candidate(combinedScore, titleScore, r))
+                val seasonMatches = if (!strictSeason) true else when {
+                    targetSeasonNum != null && candSeasonNum != null -> candSeasonNum == targetSeasonNum
+                    targetSeasonNum != null -> false
+                    candSeasonNum != null -> candSeasonNum == 1
+                    else -> true
+                }
+                allCandidates.add(Candidate(combinedScore, titleScore, r, seasonMatches))
             }
         }
 
@@ -1012,37 +1098,49 @@ class RaghavAnime : MainAPI() {
             .sortedByDescending { it.combinedScore }
 
         var fallback: Map<Int, String>? = null
+        var deferredFallback: Map<Int, String>? = null
         var loadTried = 0
         var openedAny = false
         // exact names carry the episode, close names only step in when no exact
-        // one did, so a site that spells the title differently still loads
-        for (tier in 2 downTo 1) {
-            for (cand in ordered) {
-                if (cand.titleScore != tier) continue
-                if (tier == 1) {
-                    val candSeasonNum = extractSeasonNumber(cand.result.name)
-                    val candYear = extractYear(cand.result.name)
-                    if (targetSeasonNum != null && candSeasonNum != null && candSeasonNum != targetSeasonNum) continue
-                    if (targetSeasonNum == null && candSeasonNum != null && candSeasonNum > 1) continue
-                    if (year != null && candYear != null && Math.abs(candYear - year) > 1) continue
-                }
-                loadTried++
-                val loadResult = try {
-                    doLoad(cand.result.url)
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    null
-                } ?: continue
-                openedAny = true
-                val map = episodeMap(loadResult.episodes?.get(epKey)) ?: continue
-                if (fallback == null) fallback = map
-                if (episode == null || map.containsKey(episode)) {
-                    return SourceCache.Match(map, episode != null)
+        // one did, so a site that spells the title differently still loads.
+        // with strictSeason, season matching entries go first in both tiers;
+        // the rest are still opened afterwards, but never returned as a hit
+        phaseLoop@ for (matchedPhase in listOf(true, false)) {
+            for (tier in 2 downTo 1) {
+                for (cand in ordered) {
+                    if (cand.titleScore != tier) continue
+                    if (cand.seasonMatches != matchedPhase) continue
+                    if (matchedPhase && tier == 1) {
+                        val candSeasonNum = extractSeasonNumber(cand.result.name)
+                        val candYear = extractYear(cand.result.name)
+                        if (targetSeasonNum != null && candSeasonNum != null && candSeasonNum != targetSeasonNum) continue
+                        if (targetSeasonNum == null && candSeasonNum != null && candSeasonNum > 1) continue
+                        if (year != null && candYear != null && Math.abs(candYear - year) > 1) continue
+                    }
+                    loadTried++
+                    val loadResult = try {
+                        doLoad(cand.result.url)
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        null
+                    } ?: continue
+                    openedAny = true
+                    val map = episodeMap(loadResult.episodes?.get(epKey)) ?: continue
+                    if (matchedPhase) {
+                        if (fallback == null) fallback = map
+                        if (episode == null || map.containsKey(episode)) {
+                            return SourceCache.Match(map, episode != null)
+                        }
+                    } else if (deferredFallback == null) {
+                        deferredFallback = map
+                        break@phaseLoop
+                    }
                 }
             }
         }
 
         if (fallback != null) return SourceCache.Match(fallback, false)
+        if (deferredFallback != null && episode != null) return SourceCache.Match(deferredFallback, false)
         // nothing opened although matches existed, or an alias search never
         // answered: treat it as a hiccup so the title is not remembered as absent
         if ((loadTried > 0 && !openedAny) || anySearchFailed) {

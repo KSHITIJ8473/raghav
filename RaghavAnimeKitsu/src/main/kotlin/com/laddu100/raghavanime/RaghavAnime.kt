@@ -555,7 +555,7 @@ class RaghavAnime : MainAPI() {
                 }
             },
             "ReAnime" to {
-                if (aniId > 0) {
+                if (aniId > 0 || (linkData.malId ?: 0) > 0) {
                     val reanime = RaghavReAnime()
                     reanime.loadLinksByAnilistId(aniId, episode, isDub, subs, callback, malId = linkData.malId, sourceName = name)
                 }

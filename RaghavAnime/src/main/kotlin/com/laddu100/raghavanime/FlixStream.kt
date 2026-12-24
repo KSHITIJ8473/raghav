@@ -135,7 +135,8 @@ object FlixStream {
         val raw = html.substring(start + 5, end + 1)
         return try {
             mapper.readValue(quoteKeys(raw), Map::class.java) as Map<String, Any?>
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d("FlixStream", "embed data parse failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -257,7 +258,8 @@ object FlixStream {
             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(b64(iv)))
             String(cipher.doFinal(b64(vid)), Charsets.UTF_8)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d("FlixStream", "master decrypt failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -267,7 +269,8 @@ object FlixStream {
         if (text.startsWith("#EXTM3U")) return text
         val raw = try {
             b64(text)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d("FlixStream", "playlist decode failed: ${e.javaClass.simpleName}")
             return null
         }
         val out = ByteArray(raw.size)
@@ -334,7 +337,8 @@ object FlixStream {
                 headers = mapOf("User-Agent" to USER_AGENT, "Referer" to "$BASE/")
             )
             if (response.isSuccessful) response.text else null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d("FlixStream", "master fetch failed: ${e.javaClass.simpleName}")
             null
         }
         val master = masterBody?.let { unwrapPlaylist(it, xorKey) } ?: return null

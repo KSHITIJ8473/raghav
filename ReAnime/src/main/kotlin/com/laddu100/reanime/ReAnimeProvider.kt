@@ -30,6 +30,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import com.raghav.donation.DonationManager
@@ -124,7 +125,10 @@ class ReAnimeProvider : MainAPI() {
         ReAnimeApi.refreshDomain()
         mainUrl = ReAnimeApi.url()
 
-        val slug = url.removePrefix("$mainUrl/").removePrefix("/").removePrefix("anime/")
+        val slug = url.substringAfter("/anime/", "")
+            .ifBlank { url.removePrefix("$mainUrl/").removePrefix("/").removePrefix("anime/") }
+            .substringBefore("?").substringBefore("#").trim('/')
+        if (slug.isBlank()) return null
         val anime = ReAnimeApi.animeDetail(slug) ?: return null
         val eps = ReAnimeApi.episodes(slug)
         val title = anime.title?.display() ?: return null
@@ -147,6 +151,7 @@ class ReAnimeProvider : MainAPI() {
                 subEps.add(ep.toEpisode(slug, num, "sub", anime))
             }
         }
+        if (subEps.isEmpty() && dubEps.isEmpty()) return null
 
         val type = when {
             anime.format == "MOVIE" && dubEps.isNotEmpty() -> TvType.Anime
@@ -166,8 +171,8 @@ class ReAnimeProvider : MainAPI() {
             this.tags = anime.genres ?: anime.tags?.mapNotNull { it.name } ?: emptyList()
             this.duration = anime.duration
             this.score = anime.averageScore?.let { Score.from100(it.toDouble()) }
-            addAniListId(anime.anilistId ?: 0)
-            addMalId(anime.malId ?: 0)
+            anime.anilistId?.takeIf { it > 0 }?.let { addAniListId(it) }
+            anime.malId?.takeIf { it > 0 }?.let { addMalId(it) }
             if (subEps.isNotEmpty()) addEpisodes(DubStatus.Subbed, subEps)
             if (dubEps.isNotEmpty()) addEpisodes(DubStatus.Dubbed, dubEps)
         }
@@ -250,29 +255,28 @@ class ReAnimeProvider : MainAPI() {
             .filter { !it.hardsub || !isDub }
         if (embeds.isEmpty()) return false
 
-        var any = false
-        var subsSent = false
+        val any = AtomicBoolean(false)
+        val subsSent = AtomicBoolean(false)
         coroutineScope {
             embeds.map { embed ->
                 async {
                     val resolved = FlixStream.resolve(embed.id, embed.variant, "$mainUrl/")
                         ?: return@async
-                    any = true
-                    if (!embed.hardsub && !subsSent) {
-                        subsSent = true
+                    any.set(true)
+                    if (!embed.hardsub && subsSent.compareAndSet(false, true)) {
                         resolved.subtitles.forEach { sub ->
                             subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
                         }
                     }
-                    val suffix = when {
-                        embed.hardsub -> "Hardsub"
-                        isDub -> "Dub"
-                        else -> "Sub"
+                    val label = if (embed.hardsub) {
+                        "$name ${embed.serverName} Hardsub"
+                    } else {
+                        "ReAnime ${embed.serverName} DUB & SUB"
                     }
                     callback.invoke(
                         newExtractorLink(
                             name,
-                            "$name ${embed.serverName} $suffix",
+                            label,
                             resolved.masterUrl,
                             type = ExtractorLinkType.M3U8
                         ) {
@@ -287,6 +291,6 @@ class ReAnimeProvider : MainAPI() {
             }.forEach { it.await() }
         }
 
-        return any
+        return any.get()
     }
 }

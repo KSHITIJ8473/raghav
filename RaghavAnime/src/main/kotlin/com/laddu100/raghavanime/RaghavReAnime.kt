@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
@@ -13,6 +14,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RaghavReAnime : MainAPI() {
     override var mainUrl = "https://reanime.wtf"
@@ -59,8 +61,8 @@ class RaghavReAnime : MainAPI() {
         malId: Int? = null,
         sourceName: String = name
     ): Boolean {
-        if (anilistId <= 0 || episode <= 0) return false
-        mainUrl = FirebaseDomainHelper.getDomain("reanime")?.removeSuffix("/") ?: mainUrl
+        if (episode <= 0 || (anilistId <= 0 && (malId == null || malId <= 0))) return false
+        mainUrl = FirebaseDomainHelper.getDomain("reanime")?.takeIf { it.startsWith("http") }?.removeSuffix("/") ?: mainUrl
 
         val servers = flixServers(anilistId, episode, malId)
         if (servers.isEmpty()) return false
@@ -74,29 +76,28 @@ class RaghavReAnime : MainAPI() {
             .filter { !it.hardsub || !isDub }
         if (embeds.isEmpty()) return false
 
-        var any = false
-        var subsSent = false
+        val any = AtomicBoolean(false)
+        val subsSent = AtomicBoolean(false)
         coroutineScope {
             embeds.map { embed ->
                 async {
                     val resolved = FlixStream.resolve(embed.id, embed.variant, "$mainUrl/")
                         ?: return@async
-                    any = true
-                    if (!embed.hardsub && !subsSent) {
-                        subsSent = true
+                    any.set(true)
+                    if (!embed.hardsub && subsSent.compareAndSet(false, true)) {
                         resolved.subtitles.forEach { sub ->
                             subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
                         }
                     }
-                    val suffix = when {
-                        embed.hardsub -> "Hardsub"
-                        isDub -> "Dub"
-                        else -> "Sub"
+                    val label = if (embed.hardsub) {
+                        "$name ${embed.serverName} Hardsub"
+                    } else {
+                        "ReAnime ${embed.serverName} DUB & SUB"
                     }
                     callback.invoke(
                         newExtractorLink(
                             sourceName,
-                            "$name ${embed.serverName} $suffix",
+                            label,
                             resolved.masterUrl,
                             type = ExtractorLinkType.M3U8
                         ) {
@@ -111,7 +112,7 @@ class RaghavReAnime : MainAPI() {
             }.forEach { it.await() }
         }
 
-        return any
+        return any.get()
     }
 
     private suspend fun flixServers(anilistId: Int, episode: Int, malId: Int?): List<FlixServer> {
@@ -128,7 +129,8 @@ class RaghavReAnime : MainAPI() {
                 timeout = 12L
             )
             if (resp.isSuccessful) resp.text else null
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d("ReAnime", "servers request failed: ${e.javaClass.simpleName}")
             null
         } ?: return emptyList()
         return try {

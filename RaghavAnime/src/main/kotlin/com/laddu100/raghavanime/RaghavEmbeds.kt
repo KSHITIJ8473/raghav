@@ -18,6 +18,7 @@ object RaghavEmbeds {
 
     private val m3u8Regex = Regex("""https?://[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*""")
     private val flixEmbedId = Regex("""/e/([a-z0-9]+)""", RegexOption.IGNORE_CASE)
+    private const val MAIN_SOURCE = "RaghavAnime"
     private val flixVariant = Regex("""[?&]v=(\d+)""")
 
     fun hostOf(url: String): String = try {
@@ -110,8 +111,6 @@ object RaghavEmbeds {
         val id = flixEmbedId.find(embedUrl)?.groupValues?.get(1) ?: return false
         val variant = flixVariant.find(embedUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
         val resolved = FlixStream.resolve(id, variant, referer) ?: return false
-        val proxyUrl = FlixPlaylistProxy.register(resolved.masterUrl, resolved.embedUrl, resolved.xorKey)
-            ?: return false
         val hardsub = variant == 3
         if (!hardsub) {
             resolved.subtitles.forEach { sub ->
@@ -119,9 +118,15 @@ object RaghavEmbeds {
             }
         }
         val name = if (hardsub) "$label (Hardsub)" else label
+        // source is the registered main api name so the player finds the
+        // playlist interceptor registered on it
         callback.invoke(
-            newExtractorLink(sourceTag, name, proxyUrl, type = ExtractorLinkType.M3U8) {
+            newExtractorLink(MAIN_SOURCE, name, resolved.masterUrl, type = ExtractorLinkType.M3U8) {
                 resolved.quality?.let { this.quality = it }
+                this.headers = mapOf(
+                    "User-Agent" to FlixStream.USER_AGENT,
+                    "Referer" to resolved.embedUrl
+                )
             }
         )
         return true

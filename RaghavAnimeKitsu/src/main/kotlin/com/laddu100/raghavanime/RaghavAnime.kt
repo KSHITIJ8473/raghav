@@ -404,6 +404,9 @@ class RaghavAnime : MainAPI() {
         }
     }
 
+    override fun getVideoInterceptor(link: ExtractorLink): okhttp3.Interceptor? =
+        FlixStream.interceptorFor(link.url)
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -554,7 +557,7 @@ class RaghavAnime : MainAPI() {
             "ReAnime" to {
                 if (aniId > 0) {
                     val reanime = RaghavReAnime()
-                    reanime.loadLinksByAnilistId(aniId, episode, isDub, subs, callback, malId = linkData.malId)
+                    reanime.loadLinksByAnilistId(aniId, episode, isDub, subs, callback, malId = linkData.malId, sourceName = name)
                 }
             },
             "Anv" to {

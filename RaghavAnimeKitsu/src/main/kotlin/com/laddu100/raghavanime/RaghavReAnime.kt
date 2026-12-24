@@ -47,13 +47,17 @@ class RaghavReAnime : MainAPI() {
         val hardsub: Boolean
     )
 
+    override fun getVideoInterceptor(link: ExtractorLink): okhttp3.Interceptor? =
+        FlixStream.interceptorFor(link.url)
+
     suspend fun loadLinksByAnilistId(
         anilistId: Int,
         episode: Int,
         isDub: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
-        malId: Int? = null
+        malId: Int? = null,
+        sourceName: String = name
     ): Boolean {
         if (anilistId <= 0 || episode <= 0) return false
         mainUrl = FirebaseDomainHelper.getDomain("reanime")?.removeSuffix("/") ?: mainUrl
@@ -77,9 +81,6 @@ class RaghavReAnime : MainAPI() {
                 async {
                     val resolved = FlixStream.resolve(embed.id, embed.variant, "$mainUrl/")
                         ?: return@async
-                    val proxyUrl = FlixPlaylistProxy.register(
-                        resolved.masterUrl, resolved.embedUrl, resolved.xorKey
-                    ) ?: return@async
                     any = true
                     if (!embed.hardsub && !subsSent) {
                         subsSent = true
@@ -94,12 +95,16 @@ class RaghavReAnime : MainAPI() {
                     }
                     callback.invoke(
                         newExtractorLink(
-                            name,
+                            sourceName,
                             "$name ${embed.serverName} $suffix",
-                            proxyUrl,
+                            resolved.masterUrl,
                             type = ExtractorLinkType.M3U8
                         ) {
                             resolved.quality?.let { this.quality = it }
+                            this.headers = mapOf(
+                                "User-Agent" to FlixStream.USER_AGENT,
+                                "Referer" to resolved.embedUrl
+                            )
                         }
                     )
                 }

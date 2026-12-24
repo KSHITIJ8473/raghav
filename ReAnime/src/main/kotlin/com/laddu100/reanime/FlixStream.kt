@@ -4,10 +4,14 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 object FlixStream {
 
@@ -16,6 +20,47 @@ object FlixStream {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val mapper = ObjectMapper()
+
+    // master url -> playlist xor key, filled by resolve() and read back by
+    // getVideoInterceptor when the player asks for this link
+    private val playlistKeys = ConcurrentHashMap<String, ByteArray>()
+
+    fun interceptorFor(url: String): Interceptor? {
+        val key = playlistKeys[url] ?: return null
+        return Interceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (!request.url.toString().contains(".m3u8")) {
+                return@Interceptor response
+            }
+            val body = response.body ?: return@Interceptor response
+            var consumed: ByteArray? = null
+            val text = try {
+                body.source().peek().readString(Charsets.UTF_8).trim()
+            } catch (_: Exception) {
+                val bytes = body.bytes()
+                consumed = bytes
+                bytes.toString(Charsets.UTF_8).trim()
+            }
+            if (text.startsWith("#EXTM3U")) {
+                val taken = consumed
+                return@Interceptor if (taken == null) response else response.newBuilder()
+                    .body(taken.toResponseBody(body.contentType()))
+                    .build()
+            }
+            val plain = unwrapPlaylist(text, key) ?: run {
+                val taken = consumed
+                return@Interceptor if (taken == null) response else response.newBuilder()
+                    .body(taken.toResponseBody(body.contentType()))
+                    .build()
+            }
+            response.newBuilder()
+                .body(plain.toByteArray(Charsets.UTF_8).toResponseBody("application/vnd.apple.mpegurl".toMediaType()))
+                .removeHeader("Content-Encoding")
+                .removeHeader("Content-Length")
+                .build()
+        }
+    }
 
     class Subtitle(val url: String, val language: String)
 
@@ -293,6 +338,8 @@ object FlixStream {
             null
         }
         val master = masterBody?.let { unwrapPlaylist(it, xorKey) } ?: return null
+        if (playlistKeys.size > 200) playlistKeys.clear()
+        playlistKeys[masterUrl] = xorKey
         val subtitles = (data["subtitles"] as? List<*>)?.mapNotNull { item ->
             val map = item as? Map<*, *> ?: return@mapNotNull null
             val url = map["url"] as? String ?: return@mapNotNull null

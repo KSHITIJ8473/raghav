@@ -213,6 +213,11 @@ class ReAnimeProvider : MainAPI() {
             .replace(Regex("<[^>]+>"), "")
             .trim()
 
+    // playlists from flixcloud arrive masked, the interceptor unwraps them
+    // in flight and ExoPlayer only ever sees plain hls text
+    override fun getVideoInterceptor(link: ExtractorLink): okhttp3.Interceptor? =
+        FlixStream.interceptorFor(link.url)
+
     private val embedIdPattern = Regex("""/e/([a-z0-9]+)""", RegexOption.IGNORE_CASE)
     private val variantPattern = Regex("""[?&]v=(\d+)""")
 
@@ -252,9 +257,6 @@ class ReAnimeProvider : MainAPI() {
                 async {
                     val resolved = FlixStream.resolve(embed.id, embed.variant, "$mainUrl/")
                         ?: return@async
-                    val proxyUrl = FlixPlaylistProxy.register(
-                        resolved.masterUrl, resolved.embedUrl, resolved.xorKey
-                    ) ?: return@async
                     any = true
                     if (!embed.hardsub && !subsSent) {
                         subsSent = true
@@ -271,10 +273,14 @@ class ReAnimeProvider : MainAPI() {
                         newExtractorLink(
                             name,
                             "$name ${embed.serverName} $suffix",
-                            proxyUrl,
+                            resolved.masterUrl,
                             type = ExtractorLinkType.M3U8
                         ) {
                             resolved.quality?.let { this.quality = it }
+                            this.headers = mapOf(
+                                "User-Agent" to FlixStream.USER_AGENT,
+                                "Referer" to resolved.embedUrl
+                            )
                         }
                     )
                 }

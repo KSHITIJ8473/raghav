@@ -40,86 +40,95 @@ class RaghavReAnime : MainAPI() {
         @JsonProperty("hardsub") val hardsub: Boolean? = null
     )
 
+    private data class FlixEmbed(
+        val id: String,
+        val variant: Int,
+        val serverName: String,
+        val hardsub: Boolean
+    )
+
     suspend fun loadLinksByAnilistId(
         anilistId: Int,
         episode: Int,
         isDub: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
-        callback: (ExtractorLink) -> Unit
+        callback: (ExtractorLink) -> Unit,
+        malId: Int? = null
     ): Boolean {
         if (anilistId <= 0 || episode <= 0) return false
         mainUrl = FirebaseDomainHelper.getDomain("reanime")?.removeSuffix("/") ?: mainUrl
 
-        val servers = flixServers(anilistId, episode)
+        val servers = flixServers(anilistId, episode, malId)
         if (servers.isEmpty()) return false
 
         val embeds = servers.mapNotNull { server ->
             val link = server.dataLink?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
             val id = embedIdPattern.find(link)?.groupValues?.get(1) ?: return@mapNotNull null
             val variant = variantPattern.find(link)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-            id to variant
-        }.distinct()
-
-        val softsub = embeds.filter { it.second != 3 }.minByOrNull { it.second } ?: embeds.firstOrNull()
-        val hardsub = embeds.firstOrNull { it.second == 3 }
-        if (softsub == null && hardsub == null) return false
+            FlixEmbed(id, variant, server.serverName ?: "HD-$variant", server.hardsub == true || variant == 3)
+        }.distinctBy { it.variant }
+            .filter { !it.hardsub || !isDub }
+        if (embeds.isEmpty()) return false
 
         var any = false
+        var subsSent = false
         coroutineScope {
-            val softJob = async {
-                softsub?.let { (id, variant) ->
-                    FlixDownload.resolve(id, variant)?.let { file ->
-                        any = true
-                        val label = "Re:ANIME Sub & Dub" + (file.size?.let { " ($it)" } ?: "")
-                        callback.invoke(
-                            newExtractorLink(name, label, file.url, type = ExtractorLinkType.VIDEO) {
-                                file.quality?.let { this.quality = it }
-                                this.headers = file.headers
-                            }
-                        )
+            embeds.map { embed ->
+                async {
+                    val resolved = FlixStream.resolve(embed.id, embed.variant, "$mainUrl/")
+                        ?: return@async
+                    val proxyUrl = FlixPlaylistProxy.register(
+                        resolved.masterUrl, resolved.embedUrl, resolved.xorKey
+                    ) ?: return@async
+                    any = true
+                    if (!embed.hardsub && !subsSent) {
+                        subsSent = true
+                        resolved.subtitles.forEach { sub ->
+                            subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
+                        }
                     }
-                }
-            }
-            val hardJob = async {
-                hardsub?.let { (id, _) ->
-                    FlixDownload.resolve(id, 3)?.let { file ->
-                        any = true
-                        val label = "Re:ANIME Hardsub" + (file.size?.let { " ($it)" } ?: "")
-                        callback.invoke(
-                            newExtractorLink(name, label, file.url, type = ExtractorLinkType.VIDEO) {
-                                file.quality?.let { this.quality = it }
-                                this.headers = file.headers
-                            }
-                        )
+                    val suffix = when {
+                        embed.hardsub -> "Hardsub"
+                        isDub -> "Dub"
+                        else -> "Sub"
                     }
+                    callback.invoke(
+                        newExtractorLink(
+                            name,
+                            "$name ${embed.serverName} $suffix",
+                            proxyUrl,
+                            type = ExtractorLinkType.M3U8
+                        ) {
+                            resolved.quality?.let { this.quality = it }
+                        }
+                    )
                 }
-            }
-            softJob.join()
-            hardJob.join()
+            }.forEach { it.await() }
         }
 
         return any
     }
 
-    private suspend fun flixServers(anilistId: Int, episode: Int): List<FlixServer> {
-        val url = "$mainUrl/api/flix/$anilistId/$episode"
+    private suspend fun flixServers(anilistId: Int, episode: Int, malId: Int?): List<FlixServer> {
+        val mal = if (malId != null && malId > 0) "?mal=$malId" else ""
+        val url = "$mainUrl/api/flix/$anilistId/$episode$mal"
         val body = try {
             val resp = app.get(
                 url,
                 headers = mapOf(
-                    "User-Agent" to FlixDownload.USER_AGENT,
+                    "User-Agent" to FlixStream.USER_AGENT,
                     "Accept" to "application/json",
                     "Referer" to "$mainUrl/watch/"
                 ),
                 timeout = 12L
             )
             if (resp.isSuccessful) resp.text else null
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         } ?: return emptyList()
         return try {
             mapper.readValue(body, FlixResponse::class.java).servers ?: emptyList()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }

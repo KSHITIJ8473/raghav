@@ -109,12 +109,19 @@ object RaghavEmbeds {
     ): Boolean {
         val id = flixEmbedId.find(embedUrl)?.groupValues?.get(1) ?: return false
         val variant = flixVariant.find(embedUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-        val file = FlixDownload.resolve(id, variant) ?: return false
-        val name = if (variant == 3) "$label (Hardsub)" else label
+        val resolved = FlixStream.resolve(id, variant, referer) ?: return false
+        val proxyUrl = FlixPlaylistProxy.register(resolved.masterUrl, resolved.embedUrl, resolved.xorKey)
+            ?: return false
+        val hardsub = variant == 3
+        if (!hardsub) {
+            resolved.subtitles.forEach { sub ->
+                subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
+            }
+        }
+        val name = if (hardsub) "$label (Hardsub)" else label
         callback.invoke(
-            newExtractorLink(sourceTag, name + (file.size?.let { " ($it)" } ?: ""), file.url, type = ExtractorLinkType.VIDEO) {
-                file.quality?.let { this.quality = it }
-                this.headers = file.headers
+            newExtractorLink(sourceTag, name, proxyUrl, type = ExtractorLinkType.M3U8) {
+                resolved.quality?.let { this.quality = it }
             }
         )
         return true

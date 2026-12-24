@@ -117,7 +117,7 @@ object RaghavEmbeds {
                 subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
             }
         }
-        val name = if (hardsub) "$label (Hardsub)" else label
+        val name = if (hardsub) "$label (Hardsub)" else "ReAnime HD-$variant DUB & SUB"
         // source is the registered main api name so the player finds the
         // playlist interceptor registered on it
         callback.invoke(

@@ -78,7 +78,12 @@ object ReAnimeApi {
         limit: Int = 40
     ): Pair<List<SearchItem>, Boolean> {
         val cursor = homeMutex.withLock {
-            if (page <= 1) null else homeCursors["$section-$page"]
+            if (page <= 1) {
+                homeCursors.keys.filter { it.startsWith("$section-") }.forEach { homeCursors.remove(it) }
+                null
+            } else {
+                homeCursors["$section-$page"]
+            }
         }
         val sep = if (cursor == null) "?" else "&cursor=${urlEncode(cursor)}"
         val body = getJson("/api/v1/home/$section?limit=$limit$sep")
@@ -117,6 +122,7 @@ object ReAnimeApi {
                 "/api/flix/$anilistId/$episode" + (mal?.let { "?$it" } ?: "")
             tmdbId != null && tmdbId > 0 ->
                 "/api/flix/0/$episode?tmdb=$tmdbId&season=${season ?: 1}" + (mal?.let { "&$it" } ?: "")
+            mal != null -> "/api/flix/0/$episode?$mal"
             else -> return emptyList()
         }
         val body = getJson(path, BROWSER_HEADERS + mapOf("Referer" to "$mainUrl/watch/"))

@@ -247,7 +247,7 @@ class CnoProvider : MainAPI() {
                 callback.invoke(
                     newExtractorLink(
                         source = name,
-                        name = "Server 21 \u00b7 ${height}p",
+                        name = "CNO Original \u2022 Server 21 \u00b7 ${height}p",
                         url = uri,
                         type = ExtractorLinkType.M3U8
                     ) {
@@ -262,7 +262,7 @@ class CnoProvider : MainAPI() {
             callback.invoke(
                 newExtractorLink(
                     source = name,
-                    name = "Server 21",
+                    name = "CNO Original \u2022 Server 21",
                     url = CnoApi.gatedMasterUrl(kind, id, season, episode),
                     type = ExtractorLinkType.M3U8
                 ) {

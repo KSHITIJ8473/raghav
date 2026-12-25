@@ -249,7 +249,7 @@ internal object CnoSite {
                 callback.invoke(
                     newExtractorLink(
                         "[Cno]",
-                        PlayLabels.buildLabel("cno", "Server 21", "${height}p"),
+                        PlayLabels.buildLabel("cno", "CNO Original \u2022 Server 21", "${height}p"),
                         uri,
                         ExtractorLinkType.M3U8
                     ) {
@@ -263,7 +263,7 @@ internal object CnoSite {
             callback.invoke(
                 newExtractorLink(
                     "[Cno]",
-                    PlayLabels.buildLabel("cno", "Server 21", ""),
+                    PlayLabels.buildLabel("cno", "CNO Original \u2022 Server 21", ""),
                     gatedMaster,
                     ExtractorLinkType.M3U8
                 ) {
@@ -282,7 +282,7 @@ internal object CnoSite {
         callback.invoke(
             newExtractorLink(
                 "[Cno]",
-                PlayLabels.buildLabel("cno", "Server 21", "Download"),
+                PlayLabels.buildLabel("cno", "CNO Original \u2022 Server 21", "Download"),
                 gatedMaster,
                 ExtractorLinkType.M3U8
             ) {

@@ -56,12 +56,14 @@ class Toonix : MainAPI() {
         @Volatile
         private var entry: Pair<Long, List<ToonixCard>>? = null
 
+        private val lock = Mutex()
+
         private fun fresh(): List<ToonixCard>? =
             entry?.takeIf { System.currentTimeMillis() - it.first < ttlMillis }?.second
 
         suspend fun load(): List<ToonixCard> {
             fresh()?.let { return it }
-            return fetchLock.withLock {
+            return lock.withLock {
                 fresh()?.let { return@withLock it }
                 try {
                     val (_, flight) = ToonixApi.fetchPage(ToonixApi.BASE + path, checkTitle = false)
@@ -90,7 +92,6 @@ class Toonix : MainAPI() {
     companion object {
         private val fetchLock = Mutex()
 
-        // the site search drops these words before matching, scoring mirrors that
         private val STOP_WORDS = setOf(
             "the", "a", "an", "of", "and", "in", "hindi", "dubbed", "dub", "movie",
             "movies", "season", "episode", "episodes", "watch", "full", "series",
@@ -106,14 +107,17 @@ class Toonix : MainAPI() {
         return fetchLock.withLock {
             cachedHome()?.let { return@withLock it }
             val (_, flight) = ToonixApi.fetchPage(ToonixApi.BASE + "/", checkTitle = false)
-            val data = HomeData(
-                sections = mapOf(
-                    "Trending Now" to ToonixApi.sectionCards(flight, "Trending Now"),
-                    "Popular Shows" to ToonixApi.sectionCards(flight, "Popular Shows"),
-                    "Popular Movies" to ToonixApi.sectionCards(flight, "Popular Movies")
-                ),
-                cards = ToonixApi.parseCards(flight)
+            val sections = mapOf(
+                "Trending Now" to ToonixApi.sectionCards(flight, "Trending Now"),
+                "Popular Shows" to ToonixApi.sectionCards(flight, "Popular Shows"),
+                "Popular Movies" to ToonixApi.sectionCards(flight, "Popular Movies")
             )
+            val cards = if (sections.values.all { it.isNotEmpty() }) {
+                sections.values.flatten().distinctBy { it.href }
+            } else {
+                ToonixApi.parseCards(flight)
+            }
+            val data = HomeData(sections = sections, cards = cards)
             homeCache = System.currentTimeMillis() to data
             data
         }
@@ -468,8 +472,6 @@ class Toonix : MainAPI() {
             }
         }
 
-        // extra episodes sit on a page of their own, they get seasons after
-        // the last real one so the selector keeps them apart
         var nextSeason = (mainEpisodes.maxOf { it.season ?: 0 }) + 1
         ToonixApi.parseExtraShows(flight, slug).forEachIndexed { i, extraSlug ->
             try {
@@ -530,8 +532,6 @@ class Toonix : MainAPI() {
         }
     }
 
-    // a playlist can load fine while its segments are gone, the player would
-    // stall on those so every source gets a one kilobyte segment read first
     private suspend fun streamAlive(playlistUrl: String, referer: String): Boolean {
         val seg = ToonixApi.firstSegmentOf(playlistUrl, referer) ?: return false
         return ToonixApi.probeRange(seg, referer) in 200..399
@@ -565,7 +565,6 @@ class Toonix : MainAPI() {
             emitted = true
         }
 
-        // the player labels its servers, unknown keys still need a position
         player.servers.forEachIndexed { idx, server ->
             val name = when (server.key) {
                 "ra" -> "Ani"

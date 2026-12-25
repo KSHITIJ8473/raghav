@@ -4,7 +4,6 @@ import android.util.Log
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lagradost.cloudstream3.app
-import com.lagradost.cloudstream3.network.CloudflareKiller
 import com.lagradost.nicehttp.NiceResponse
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -118,13 +117,10 @@ object ToonixApi {
     }
 
     private val mapper = ObjectMapper()
-    private val cfKiller by lazy { CloudflareKiller() }
 
     private const val UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 
-    // possessive: java.util.regex recurses once per repetition of a plain group, and the
-    // site's chunks are 500-700 KB, so that overflowed the stack on desktop JVMs
     private val flightChunkRegex = Regex("""self\.__next_f\.push\(\[1,"((?:[^"\\]++|\\.)*+)"\]\)""")
     private val sectionRegex = Regex(""""title":"([^"]+)","viewAllHref"""")
     private val slugHrefRegex = Regex(""""slug":"([^"]+)","href":"([^"]+)"""")
@@ -141,7 +137,12 @@ object ToonixApi {
     private fun headers(): Map<String, String> = mapOf(
         "User-Agent" to UA,
         "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language" to "en-US,en;q=0.9"
+        "Accept-Language" to "en-US,en;q=0.9",
+        "sec-ch-ua" to "\"Brave\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+        "sec-ch-ua-mobile" to "?0",
+        "sec-ch-ua-platform" to "\"Windows\"",
+        "sec-gpc" to "1",
+        "priority" to "u=1, i"
     )
 
     private fun looksLikeChallenge(text: String): Boolean =
@@ -150,14 +151,14 @@ object ToonixApi {
             text.contains("challenge-platform", ignoreCase = true) ||
             text.contains("Attention Required", ignoreCase = true)
 
-    private suspend fun httpGet(url: String, useCf: Boolean = false): NiceResponse {
+    private suspend fun httpGet(url: String): NiceResponse {
         var lastError: Exception? = null
-        repeat(3) { attempt ->
+        repeat(2) {
             try {
                 val resp = app.get(
                     url,
                     headers = headers(),
-                    interceptor = if (useCf || attempt > 0) cfKiller else null
+                    timeout = 20L
                 )
                 if (resp.code == 200) {
                     if (looksLikeChallenge(resp.text)) {
@@ -272,7 +273,6 @@ object ToonixApi {
         while (idx >= 0) {
             val raw = jsonArrayAfter(flight, idx + key.length - 1)
             if (raw != null) {
-                // RSC emits "$undefined" for absent values, Jackson cannot map that to Int
                 val json = raw.replace("\"\$undefined\"", "null")
                 val cards = runCatching { mapper.readValue(json, Array<ToonixCard>::class.java).toList() }.getOrNull()
                 if (cards != null) {
@@ -389,8 +389,6 @@ object ToonixApi {
 
     private val datasRegex = Regex("""const\s+datas\s*=\s*"([^"]+)"""")
 
-    // the embed page carries an encrypted media blob, the resolver turns it
-    // into ready stream urls so the plugin never needs the cipher itself
     suspend fun resolveEmbedSources(src: String): List<ToonixAbyssSource> {
         val url = if (src.startsWith("http")) src else BASE + src
         val page = try {
@@ -412,7 +410,8 @@ object ToonixApi {
                 ),
                 requestBody = """{"text":"$payload"}""".toRequestBody(
                     "application/json".toMediaTypeOrNull()
-                )
+                ),
+                timeout = 15L
             )
             val tree = mapper.readTree(res.text)
             if (tree.path("status").asInt(-1) == 200) {
@@ -426,8 +425,6 @@ object ToonixApi {
         }
     }
 
-    // the hydrax slot hands out ready qualities, the worker wraps the real
-    // stream so the urls play as they are
     suspend fun resolveHydrax(src: String): List<ToonixHydraxQuality> {
         val url = if (src.startsWith("http")) src else BASE + src
         return try {
@@ -439,8 +436,6 @@ object ToonixApi {
         }
     }
 
-    // a cheap liveness check, the segment hosts answer 403 when a source is
-    // down so a ranged read tells real links apart from dead playlists
     suspend fun probeRange(url: String, referer: String): Int {
         return try {
             val res = app.get(
@@ -449,7 +444,8 @@ object ToonixApi {
                     "User-Agent" to UA,
                     "Referer" to referer,
                     "Range" to "bytes=0-1023"
-                )
+                ),
+                timeout = 10L
             )
             res.code
         } catch (e: Exception) {
@@ -459,7 +455,11 @@ object ToonixApi {
 
     suspend fun firstSegmentOf(playlistUrl: String, referer: String): String? {
         return try {
-            val res = app.get(playlistUrl, headers = mapOf("User-Agent" to UA, "Referer" to referer))
+            val res = app.get(
+                playlistUrl,
+                headers = mapOf("User-Agent" to UA, "Referer" to referer),
+                timeout = 15L
+            )
             if (res.code != 200) return null
             val body = res.text
             if (!body.startsWith("#EXTM3U")) return null
@@ -487,8 +487,6 @@ object ToonixApi {
 
     private val showHrefRegex = Regex(""""href":"(/show/[^"]+)"""")
 
-    // some titles keep a second batch of episodes on its own page, the season
-    // grid links there with a card that skips the show slug and the numbers
     fun parseExtraShows(flight: String, slug: String): List<String> {
         val out = LinkedHashSet<String>()
         for (m in showHrefRegex.findAll(flight)) {

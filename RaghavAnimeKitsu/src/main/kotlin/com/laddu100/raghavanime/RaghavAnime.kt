@@ -35,7 +35,72 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URLEncoder
 import com.raghav.donation.DonationManager
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import kotlinx.coroutines.Deferred
+
+// every shelf starts loading on the first request, the rest are already
+// in flight when CloudStream asks for them one by one
+private object HomeParallel {
+    private const val TTL_MS = 3 * 60 * 1000L
+    private const val STALE_MS = 30 * 60 * 1000L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private class Slot(val deferred: Deferred<HomePageResponse>, val at: Long)
+    private class Good(val value: HomePageResponse, val at: Long)
+
+    private val slots = ConcurrentHashMap<String, Slot>()
+    private val lastGood = ConcurrentHashMap<String, Good>()
+
+    private fun sweep(now: Long) {
+        if (slots.size <= 64) return
+        slots.entries.removeIf { now - it.value.at >= TTL_MS }
+        lastGood.entries.removeIf { now - it.value.at >= STALE_MS }
+    }
+
+    private fun usable(slot: Slot?, now: Long): Boolean =
+        slot != null && now - slot.at < TTL_MS && !slot.deferred.isCancelled &&
+            !(slot.deferred.isCompleted && slot.deferred.getCompletionExceptionOrNull() != null)
+
+    suspend fun page(
+        name: String,
+        data: String,
+        rows: List<MainPageData>,
+        loader: suspend (String, String) -> HomePageResponse
+    ): HomePageResponse {
+        val now = System.currentTimeMillis()
+        sweep(now)
+        fun slotFor(rowName: String, rowData: String): Slot =
+            slots.compute(rowData) { _, old ->
+                if (usable(old, now)) old
+                else Slot(
+                    scope.async {
+                        val response = loader(rowName, rowData)
+                        lastGood[rowData] = Good(response, System.currentTimeMillis())
+                        response
+                    },
+                    now
+                )
+            }!!
+
+        slotFor(name, data)
+        for (row in rows) {
+            if (row.data != data) slotFor(row.name, row.data)
+        }
+
+        val mine = slots.getValue(data)
+        return try {
+            mine.deferred.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            slots.remove(data, mine)
+            lastGood[data]?.takeIf { System.currentTimeMillis() - it.at < STALE_MS }?.let { return it.value }
+            throw e
+        }
+    }
+}
 
 class RaghavAnime : MainAPI() {
     override var mainUrl = "https://kitsu.io"
@@ -196,29 +261,56 @@ class RaghavAnime : MainAPI() {
             }
         }
 
-        isKitsuDown()
+        if (page > 1) {
+            return fetchRow(request.name, request.data, page)
+        }
+        return HomeParallel.page(request.name, request.data, mainPage) { name, data ->
+            fetchRow(name, data, 1)
+        }
+    }
 
+    suspend fun warmHome() {
+        val row = mainPage.firstOrNull() ?: return
+        runCatching { HomeParallel.page(row.name, row.data, mainPage) { name, data -> fetchRow(name, data, 1) } }
+    }
+
+    private val kitsuListCache = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    private suspend fun kitsuListText(url: String): String {
+        val now = System.currentTimeMillis()
+        kitsuListCache[url]?.let { (text, at) ->
+            if (now - at < 3 * 60 * 1000L) return text
+        }
+        val text = app.get(url, headers = KITSU_HEADERS, timeout = 15L).text
+        if (kitsuListCache.size > 64) kitsuListCache.clear()
+        kitsuListCache[url] = text to now
+        return text
+    }
+
+    private suspend fun fetchRow(name: String, data: String, page: Int): HomePageResponse {
         val offset = (page - 1) * 20
-        val url = when (request.data) {
-            "TRENDING" -> "$KITSU_API/trending/anime?page[limit]=20&page[offset]=$offset"
-            "POPULAR" -> "$KITSU_API/anime?sort=popularityRank&page[limit]=20&page[offset]=$offset"
-            "TOP_RATED" -> "$KITSU_API/anime?sort=ratingRank&page[limit]=20&page[offset]=$offset"
-            "RECENT" -> "$KITSU_API/anime?filter[status]=current&sort=-startDate&page[limit]=20&page[offset]=$offset"
-            else -> "$KITSU_API/trending/anime?page[limit]=20&page[offset]=$offset"
+        val fields = "&fields%5Banime%5D=canonicalTitle,titles,subtype,startDate,posterImage,episodeCount"
+        val url = when (data) {
+            "TRENDING" -> "$KITSU_API/trending/anime?page[limit]=20&page[offset]=$offset$fields"
+            "POPULAR" -> "$KITSU_API/anime?sort=popularityRank&page[limit]=20&page[offset]=$offset$fields"
+            "TOP_RATED" -> "$KITSU_API/anime?sort=ratingRank&page[limit]=20&page[offset]=$offset$fields"
+            "RECENT" -> "$KITSU_API/anime?filter[status]=current&sort=-startDate&page[limit]=20&page[offset]=$offset$fields"
+            else -> "$KITSU_API/trending/anime?page[limit]=20&page[offset]=$offset$fields"
         }
 
         val home = try {
-            val responseText = app.get(url, headers = KITSU_HEADERS, timeout = 15L).text
+            val responseText = kitsuListText(url)
             val response = parseJson<KitsuResponse>(responseText)
             val mediaList = response.data ?: emptyList()
 
             if (mediaList.isNotEmpty()) {
-                homePageCache[request.data] = mediaList
+                homePageCache[data] = mediaList
             }
 
             buildRowItems(mediaList)
         } catch (e: Exception) {
-            val cached = homePageCache[request.data]
+            if (e is CancellationException) throw e
+            val cached = homePageCache[data]
             if (cached != null) {
                 buildRowItems(cached)
             } else {
@@ -226,7 +318,7 @@ class RaghavAnime : MainAPI() {
             }
         }
 
-        return newHomePageResponse(request.name, home)
+        return newHomePageResponse(name, home)
     }
 
     // every custom poster costs one ani.zip lookup, resolve the row in

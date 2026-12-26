@@ -590,7 +590,11 @@ data class AniListResponse(@JsonProperty("data") val data: AniListData? = null)
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class AniListData(
     @JsonProperty("Page") val Page: AniListPage? = null,
-    @JsonProperty("Media") val Media: AniListMedia? = null
+    @JsonProperty("Media") val Media: AniListMedia? = null,
+    @JsonProperty("r_TRENDING") val rTRENDING: AniListPage? = null,
+    @JsonProperty("r_POPULAR") val rPOPULAR: AniListPage? = null,
+    @JsonProperty("r_RECENT") val rRECENT: AniListPage? = null,
+    @JsonProperty("r_TOP_RATED") val rTOPRATED: AniListPage? = null
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)

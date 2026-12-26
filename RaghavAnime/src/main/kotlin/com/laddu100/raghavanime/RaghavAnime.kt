@@ -33,6 +33,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -207,7 +208,13 @@ class RaghavAnime : MainAPI() {
             }
         }
 
-        isAniListDown()
+        if (page == 1) {
+            val batch = homeBatchMedia()
+            val batchList = batch?.get(request.data)
+            if (!batchList.isNullOrEmpty()) {
+                return newHomePageResponse(request.name, buildRowItems(batchList))
+            }
+        }
 
         val query = HOMEPAGE_QUERY
         val variables = mutableMapOf<String, Any?>("page" to page, "perPage" to 20)
@@ -252,6 +259,37 @@ class RaghavAnime : MainAPI() {
         }
 
         return newHomePageResponse(request.name, home)
+    }
+
+    suspend fun warmHome() {
+        homeBatchMedia()
+    }
+
+    // one request fills every shelf, later shelves read it from memory
+    private suspend fun homeBatchMedia(): Map<String, List<AniListMedia>>? {
+        val fresh = homeBatch?.takeIf { System.currentTimeMillis() - homeBatchAt < 3 * 60 * 1000L }
+        if (fresh != null) return fresh
+        return homeBatchMutex.withLock {
+            homeBatch?.takeIf { System.currentTimeMillis() - homeBatchAt < 3 * 60 * 1000L }?.let { return@withLock it }
+            try {
+                val text = anilistQuery(HOME_BATCH_QUERY, emptyMap())
+                val data = parseJson<AniListResponse>(text).data ?: return@withLock null
+                val map = mapOf(
+                    "TRENDING" to data.rTRENDING?.media.orEmpty(),
+                    "POPULAR" to data.rPOPULAR?.media.orEmpty(),
+                    "RECENT" to data.rRECENT?.media.orEmpty(),
+                    "TOP_RATED" to data.rTOPRATED?.media.orEmpty()
+                )
+                if (map.values.any { it.isNotEmpty() }) {
+                    homeBatch = map
+                    homeBatchAt = System.currentTimeMillis()
+                }
+                map
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                null
+            }
+        }
     }
 
     // every custom poster costs one ani.zip lookup, resolve the row in
@@ -1353,6 +1391,14 @@ class RaghavAnime : MainAPI() {
     companion object {
         var hasShownThisSession = false
         private val homePageCache = mutableMapOf<String, List<AniListMedia>>()
+
+        @Volatile
+        private var homeBatch: Map<String, List<AniListMedia>>? = null
+
+        @Volatile
+        private var homeBatchAt = 0L
+
+        private val homeBatchMutex = kotlinx.coroutines.sync.Mutex()
         private const val TAG = "RaghavAnime"
         private const val MAX_SOURCE_WAIT_MS = 35_000L
         private const val PASS_TTL_MS = 10 * 60 * 1000L
@@ -1360,6 +1406,16 @@ class RaghavAnime : MainAPI() {
         private const val FAST_FAIL_RETRY_MS = 3_000L
     }
 }
+
+val HOME_BATCH_QUERY = """
+    query {
+        r_TRENDING: Page(page: 1, perPage: 20) { media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC]) { ...L } }
+        r_POPULAR: Page(page: 1, perPage: 20) { media(type: ANIME, sort: POPULARITY_DESC) { ...L } }
+        r_RECENT: Page(page: 1, perPage: 20) { media(type: ANIME, sort: START_DATE_DESC, status: RELEASING) { ...L } }
+        r_TOP_RATED: Page(page: 1, perPage: 20) { media(type: ANIME, sort: SCORE_DESC, format: TV) { ...L } }
+    }
+    fragment L on Media { id title { romaji english } coverImage { large } format episodes }
+""".trimIndent()
 
 val HOMEPAGE_QUERY = """
     query (${'$'}page: Int, ${'$'}perPage: Int, ${'$'}sort: [MediaSort], ${'$'}genreIn: [String], ${'$'}format: MediaFormat, ${'$'}status: MediaStatus) {

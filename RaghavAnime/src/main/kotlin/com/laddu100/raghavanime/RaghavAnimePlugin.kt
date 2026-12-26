@@ -4,6 +4,7 @@ import android.content.Context
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
+import kotlinx.coroutines.launch
 
 @CloudstreamPlugin
 class RaghavAnimePlugin : Plugin() {
@@ -15,7 +16,11 @@ class RaghavAnimePlugin : Plugin() {
 
         RaghavAniChanWeb.init(context)
 
-        registerMainAPI(RaghavAnime())
+        val api = RaghavAnime()
+        registerMainAPI(api)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { api.warmHome() }
+        }
 
         registerExtractorAPI(MiruroMegaPlay())
         registerExtractorAPI(MiruroVidWish())

@@ -71,6 +71,14 @@ class NetNaija : MainAPI() {
         "User-Agent" to ua
     )
 
+    // the play endpoint hands back the trailer file unless the browser
+    // headers the site sends are present
+    private fun siteHeaders(extra: Map<String, String> = emptyMap()): Map<String, String> =
+        mapOf(
+            "X-Fetc-Url" to "h5sec\u00A0",
+            "X-Fetch-Thief" to "everyday\u00A0"
+        ) + extra
+
     // browse channels used by the site's movies / tv-series / animated-series pages
     private val moviesChannel = 1
     private val seriesChannel = 2
@@ -95,7 +103,7 @@ class NetNaija : MainAPI() {
 
     private fun extractTokenFromResponse(response: com.lagradost.nicehttp.NiceResponse): String? {
         try {
-            val xUser = response.headers?.get("x-user") ?: return null
+            val xUser = response.headers["x-user"] ?: return null
             if (xUser.isBlank()) return null
             val token = mapper.readTree(xUser)["token"]?.asText()
             if (!token.isNullOrBlank()) {
@@ -106,11 +114,23 @@ class NetNaija : MainAPI() {
         return null
     }
 
+    private fun tokenAlive(token: String?): Boolean {
+        if (token.isNullOrBlank() || token.count { it == '.' } != 2) return false
+        return try {
+            val payload = token.split(".")[1].replace("-", "+").replace("_", "/")
+            val padded = payload + "=".repeat((4 - payload.length % 4) % 4)
+            val exp = mapper.readTree(java.util.Base64.getDecoder().decode(padded))["exp"]?.asLong() ?: 0L
+            exp > System.currentTimeMillis() / 1000 + 3600
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     // rows all want a token at once, single flight on the lightest list endpoint
     private suspend fun ensureToken(): String {
-        jwtToken?.let { return it }
+        if (tokenAlive(jwtToken)) return jwtToken!!
         return tokenMutex.withLock {
-            jwtToken?.let { return@withLock it }
+            if (tokenAlive(jwtToken)) return@withLock jwtToken!!
             try {
                 val headers = baseHeaders.toMutableMap()
                 headers["X-Client-Token"] = generateXClientToken()
@@ -633,10 +653,10 @@ class NetNaija : MainAPI() {
             if (label == null) return@forEach
 
             val playReferer = "$mainUrl/videoPlayPage/$dubDetailPath"
-            val headers = authHeaders(mapOf(
+            val headers = authHeaders(siteHeaders(mapOf(
                 "X-Source" to "webNetnaijaSite",
                 "Referer" to playReferer
-            ))
+            )))
 
             val playUrl = "$bff/subject/play?subjectId=$dubSubjectId" +
                 "&se=${epData.season}&ep=${epData.episode}&detailPath=$dubDetailPath"
@@ -654,6 +674,8 @@ class NetNaija : MainAPI() {
                 val url = stream.url ?: return@forEach
                 val resolution = stream.resolutions ?: return@forEach
                 if (stream.vipLocked == true) return@forEach
+                // trailer preview the endpoint returns when it refuses a play
+                if (resolution.isBlank() && url.contains("/other/")) return@forEach
 
                 val qualityInt = resolution.toIntOrNull()
                 val qualityLabel = when (qualityInt) {
@@ -682,9 +704,10 @@ class NetNaija : MainAPI() {
             }
 
             if ((dub.original == true || captionStream == null) && mp4Streams.isNotEmpty()) {
-                mp4Streams.first().id?.let { streamId ->
-                    captionStream = Triple(streamId, dubSubjectId, dubDetailPath)
-                }
+                mp4Streams.firstOrNull { it.id != null && !(it.resolutions.isNullOrBlank() && (it.url?.contains("/other/") == true)) }
+                    ?.id?.let { streamId ->
+                        captionStream = Triple(streamId, dubSubjectId, dubDetailPath)
+                    }
             }
 
             playData.dash?.forEach { dashStream ->
@@ -761,7 +784,7 @@ class NetNaija : MainAPI() {
         try {
             val captionUrl = "$bff/subject/caption" +
                 "?format=MP4&id=$streamId&subjectId=$subjectId&detailPath=$detailPath"
-            val response = app.get(captionUrl, headers = authHeaders(mapOf("X-Source" to "webNetnaijaSite")))
+            val response = app.get(captionUrl, headers = authHeaders(siteHeaders(mapOf("X-Source" to "webNetnaijaSite"))))
             val data = parseJson<NetNaijaCaptionResponse>(response.text).data
             data?.captions?.forEach { caption ->
                 val url = caption.url ?: return@forEach

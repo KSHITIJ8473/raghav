@@ -60,8 +60,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         const val WEB_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36"
 
-        // any h5 frontend can serve the play request when the primary
-        // domain is down or blocked
         val WEB_DOMAINS = listOf(
             "https://123moviesfree.club",
             "https://movie-box.co",
@@ -72,8 +70,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             "https://movieboxhd.net"
         )
 
-        // the token bootstrap only works against the mobile gateway,
-        // everything else can go to any regional api host
         val HOST_POOL = listOf(
             "https://api6.aoneroom.com",
             "https://api5.aoneroom.com",
@@ -85,8 +81,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         const val PREF_SECTION_ORDER = "netnaija_app_section_order"
         const val PREF_SECTION_HIDDEN = "netnaija_app_section_hidden"
 
-        // "r|" rankings and "1|channel;filters" browse lists, interpreted in
-        // getMainPage
         val sectionCatalog = listOf(
             "live|matches" to "\u26bd Live Football & Sports",
             "r|0|9167640870324258216" to "Trending Movies",
@@ -130,8 +124,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             "1|2;classify=Hindi dub;genre=Comedy" to "Comedy (Series)"
         )
 
-        // saved order wins, sections unknown to it are appended so updates
-        // never drop a new row from the home page
         fun orderedSections(prefs: SharedPreferences?): List<Pair<String, String>> {
             val saved = prefs?.getString(PREF_SECTION_ORDER, null) ?: return sectionCatalog
             return try {
@@ -166,8 +158,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         private const val TOKEN_BOOTSTRAP_URL =
             "https://apig.inmoviebox.com/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
 
-        // secrets are base64 of base64, the hmac key is the twice decoded
-        // string, same as the mobile client
         private const val SECRET_DEFAULT_B64 = "NzZpUmwwN3MweFNOOWpxbUVXQXQ3OUVCSlp1bElRSXNWNjRGWnIyTw=="
         private const val SECRET_ALT_B64 = "WHFuMm5uTzQxL0w5Mm8xaXVYaFNMSFRiWHZZNFo1Wlo2Mm04bVNMQQ=="
 
@@ -188,7 +178,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         fun isTokenValid(token: String?): Boolean {
             if (token.isNullOrBlank()) return false
             val exp = decodeJwtExpiry(token)
-            // one hour buffer so a token never expires mid session
+
             return exp > (System.currentTimeMillis() / 1000) + 3600
         }
     }
@@ -204,11 +194,17 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
     private val modernUserAgent =
         "com.community.mbox.in/50020130 (Linux; U; Android 14; en_IN; Pixel 8; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
-    private val modernClientInfo =
+    private fun generateClientBuild(): String {
+        val num = String.format(java.util.Locale.ROOT, "%013d", System.currentTimeMillis())
+        val md5 = md5(("03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410" + num + "ormbox").toByteArray())
+        return "$num.$md5"
+    }
+
+    private fun modernClientInfo(buildTag: String) =
         "{\"package_name\":\"com.community.mbox.in\",\"version_name\":\"4.0.03.0920.03\",\"version_code\":50020130," +
             "\"os\":\"android\",\"os_version\":\"14\",\"device_id\":\"$deviceId\",\"install_store\":\"official\"," +
             "\"gaid\":\"1b2212c1-dadf-43c3-a0c8-bd6ce48ae22d\",\"brand\":\"Google\",\"model\":\"Pixel 8\"," +
-            "\"system_language\":\"en\",\"net\":\"NETWORK_WIFI\",\"region\":\"IN\",\"timezone\":\"Asia/Calcutta\",\"sp_code\":\"\"}"
+            "\"system_language\":\"en\",\"net\":\"NETWORK_WIFI\",\"region\":\"IN\",\"timezone\":\"Asia/Calcutta\",\"sp_code\":\"\",\"X-Client-Build\":\"$buildTag\"}"
 
     private val PREF_TOKEN_KEY = "netnaija_app_bearer_token"
 
@@ -231,8 +227,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         return ts + "," + md5(ts.reversed().toByteArray())
     }
 
-    // method, accept, content type, body length and hash, timestamp and the
-    // sorted query all go into the signed string
     private fun buildCanonicalString(
         method: String,
         accept: String?,
@@ -297,8 +291,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         }
     }
 
-    // the gateway hands the jwt back through the x-user response header,
-    // not the body
     private suspend fun fetchAnonymousToken(forceRefresh: Boolean = false): String {
         if (!forceRefresh) {
             if (isTokenValid(bearerToken)) return bearerToken!!
@@ -319,7 +311,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                 "connection" to "keep-alive",
                 "x-client-token" to xClientToken,
                 "x-tr-signature" to xTrSig,
-                "x-client-info" to modernClientInfo,
+                "x-client-info" to modernClientInfo(generateClientBuild()),
                 "x-client-status" to "0"
             )
             val resp = app.get(TOKEN_BOOTSTRAP_URL, headers = headers)
@@ -355,6 +347,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         val ts = System.currentTimeMillis()
         val xClientToken = generateXClientToken(ts)
         val xTrSig = generateXTrSignature(method, accept, contentType, url, body, false, ts)
+        val buildTag = generateClientBuild()
         val headers = mutableMapOf(
             "user-agent" to modernUserAgent,
             "accept" to accept,
@@ -362,8 +355,11 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             "connection" to "keep-alive",
             "x-client-token" to xClientToken,
             "x-tr-signature" to xTrSig,
-            "x-client-info" to modernClientInfo,
-            "x-client-status" to "0"
+            "x-client-info" to modernClientInfo(buildTag),
+            "x-client-status" to "0",
+            "x-play-mode" to "2",
+            "x-client-build" to buildTag,
+            "x-forwarded-for" to "unknown"
         )
         if (useToken) {
             val token = fetchAnonymousToken()
@@ -372,8 +368,111 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         return headers
     }
 
-    // sign cookies embed the manifest path, decoding one turns it into the
-    // real stream url
+    private var webDomainCache: String? = null
+    private var webDomainCacheAt = 0L
+
+    private suspend fun fetchWebPlayerDomain(): String {
+        val now = System.currentTimeMillis()
+        webDomainCache?.takeIf { now - webDomainCacheAt < 300000 }?.let { return it }
+        val fetched = try {
+            val resp = app.get(
+                "https://h5-api.aoneroom.com/wefeed-h5api-bff/media-player/get-domain?host=moviebox.ph",
+                headers = mapOf(
+                    "User-Agent" to WEB_USER_AGENT,
+                    "Referer" to "https://moviebox.ph/",
+                    "Origin" to "https://moviebox.ph",
+                    "Accept" to "application/json"
+                )
+            )
+            if (resp.code == 200) {
+                mapper.readTree(resp.text)?.get("data")?.asText()?.takeUnless { it.isBlank() }?.trimEnd('/')
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        val domain = fetched?.takeIf { it.startsWith("http") } ?: "https://mzfi.me"
+        webDomainCache = domain
+        webDomainCacheAt = now
+        return domain
+    }
+
+    private suspend fun rawGetText(url: String, headers: Map<String, String>): Pair<Int, String>? {
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val uri = URI(url)
+                val host = uri.host ?: return@withContext null
+                val port = if (uri.port > 0) uri.port else 443
+                val path = buildString {
+                    append(uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/")
+                    if (!uri.rawQuery.isNullOrEmpty()) append("?").append(uri.rawQuery)
+                }
+                val plain = java.net.Socket()
+                plain.connect(java.net.InetSocketAddress(host, port), 15000)
+                plain.soTimeout = 15000
+                val sock = (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory)
+                    .createSocket(plain, host, port, true)
+                sock.soTimeout = 15000
+                sock.use { socket ->
+                    val sslSocket = socket as javax.net.ssl.SSLSocket
+                    sslSocket.startHandshake()
+                    val req = buildString {
+                        append("GET ").append(path).append(" HTTP/1.1\r\n")
+                        append("Host: ").append(host).append("\r\n")
+                        headers.forEach { (k, v) -> append(k).append(": ").append(v).append("\r\n") }
+                        append("x-fetc-url: h5sec\u00A0\r\n")
+                        append("x-fetch-thief: everyday\u00A0\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    sslSocket.getOutputStream().write(req.toByteArray(Charsets.ISO_8859_1))
+                    sslSocket.getOutputStream().flush()
+                    val raw = sslSocket.getInputStream().readBytes()
+                    var split = -1
+                    for (i in 0 until raw.size - 3) {
+                        if (raw[i] == 13.toByte() && raw[i + 1] == 10.toByte() && raw[i + 2] == 13.toByte() && raw[i + 3] == 10.toByte()) {
+                            split = i
+                            break
+                        }
+                    }
+                    if (split < 0) return@use null
+                    val head = String(raw, 0, split, Charsets.ISO_8859_1)
+                    val code = Regex("^HTTP/\\d\\.\\d\\s+(\\d{3})").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                    var body = raw.copyOfRange(split + 4, raw.size)
+                    if (head.contains("transfer-encoding: chunked", true)) body = decodeChunked(body)
+                    code to String(body, Charsets.UTF_8)
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                null
+            }
+        }
+    }
+
+    private fun decodeChunked(data: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < data.size) {
+            var end = -1
+            for (j in i until data.size - 1) {
+                if (data[j] == 13.toByte() && data[j + 1] == 10.toByte()) { end = j; break }
+            }
+            if (end < 0) break
+            val size = String(data, i, end - i, Charsets.ISO_8859_1).trim().substringBefore(";").toIntOrNull(16) ?: break
+            if (size <= 0) break
+            val from = end + 2
+            out.write(data, from, minOf(size, data.size - from))
+            i = from + size + 2
+        }
+        return out.toByteArray()
+    }
+
+    private fun isDecoyStream(stream: JsonNode, finalUrl: String): Boolean {
+        if (finalUrl.contains("b164fbfb4347792950bdfbfb563d39d9")) return true
+        if (finalUrl.contains("80da52722ee7de7a4303290af6783424")) return true
+        if (finalUrl.contains("macdn.aoneroom.com/other/")) return true
+        val duration = stream.get("duration")?.asLong(0L) ?: 0L
+        return duration in 1..299
+    }
+
     private fun extractPolicyResource(signCookie: String?): String? {
         if (signCookie.isNullOrBlank()) return null
         val edgeCacheMatch = Regex("Edge-Cache-Cookie=urlprefix=([^:;\\s]+)").find(signCookie)
@@ -382,7 +481,8 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             return try {
                 val std = urlPrefixB64.replace('_', '/').replace('-', '+')
                 val padded = std + "=".repeat((4 - (std.length % 4)) % 4)
-                String(Base64.getUrlDecoder().decode(padded)).trimEnd('/') + "/index.mpd"
+                val decoded = String(Base64.getUrlDecoder().decode(padded)).trimEnd('/')
+                if (decoded.contains("/hls/")) "$decoded/local.m3u8" else "$decoded/index.mpd"
             } catch (e: Exception) {
                 null
             }
@@ -411,12 +511,9 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         return null
     }
 
-    // re-read on every home reload so section changes apply without a
-    // restart
     override val mainPage: List<MainPageData>
         get() = mainPageOf(*visibleSections(sharedPref).toTypedArray())
 
-    // hides explicit rows unless adult content is enabled in the app settings
     fun isNsfwItem(item: JsonNode): Boolean {
         if (MainAPI.Companion.settingsForProvider.enableAdult) return false
         val genre = item.get("genre")?.asText()?.lowercase(Locale.ROOT) ?: ""
@@ -451,8 +548,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.contains("netnaija") }?.let { mainUrl = it }
         val restrictKid = if (!MainAPI.Companion.settingsForProvider.enableAdult) 1 else 0
 
-        // live sports come from a separate h5 sport api and render as one
-        // scrolling "Live Now" row
         if (request.data.startsWith("live|")) {
             return try {
                 val headers = mapOf(
@@ -528,8 +623,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             "$mainUrl/wefeed-mobile-bff/subject-api/list"
         }
 
-        // the channel drives the list, the remaining pairs become the filter
-        // body of the browse request
         val data = request.data
         val channelId = data.substringBefore(";").split("|").getOrNull(1)
         val params = LinkedHashMap<String, String>()
@@ -576,7 +669,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
         return try {
             val root = mapper.readTree(response.text)
-            // rankings arrive under data.items, browse rows under data.subjects
+
             val items = root.get("data")?.get("items") ?: root.get("data")?.get("subjects")
                 ?: return newHomePageResponse(emptyList())
             val responses = ArrayList<MovieSearchResponse>()
@@ -649,8 +742,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             }
         } catch (_: Exception) {}
 
-        // first page also matches running sports events so live matches
-        // surface straight from search
         if (page == 1) {
             try {
                 val headers2 = mapOf(
@@ -788,8 +879,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             }
         }
 
-        // watch history carries the row position and web page glued after
-        // the id behind pipes, the id itself only lives before the first one
         val urlBase = url.substringBefore("|")
         val id = when {
             urlBase.contains("get?subjectId") ->
@@ -863,7 +952,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             null to null
         }
 
-        // site cast list first, cinemeta fills the gap for entries without one
         val movieboxActors = try {
             data.get("staffList")?.mapNotNull { staff ->
                 val name = staff.get("name")?.asText()?.takeUnless { it.isBlank() } ?: return@mapNotNull null
@@ -925,8 +1013,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         }
 
         if (type == TvType.TvSeries) {
-            // merge the season maps of the main subject and every dub so a
-            // track carrying more seasons still shows up
+
             val allSubjectIds = ArrayList<String>()
             allSubjectIds.add(id)
             data.get("dubs")?.forEach { dub ->
@@ -956,8 +1043,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                 }
             }
 
-            // cinemeta carries per episode stills, titles and airdates,
-            // anything missing falls back to the show cover and a plain label
             val metaVideos = try {
                 meta?.get("videos")?.toList() ?: emptyList()
             } catch (e: Exception) {
@@ -1023,8 +1108,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
         val recommendations = fetchRecommendations(id)
         val movieUrl = "$mainUrl/wefeed-mobile-bff/subject-api/get?subjectId=$id|0|0|$pathPart|$domainPart"
-        // the page url stays clean so history and continue watching reopen
-        // the title, only playback needs the pipe payload
+
         return newMovieLoadResponse(title, finalUrl, type, movieUrl) {
             this.posterUrl = coverUrl ?: Poster
             this.backgroundPosterUrl = Background ?: backgroundUrl
@@ -1052,7 +1136,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
     ) {
         val seen = HashSet<String>()
         try {
-            // both endpoints return their rows under data.extCaptions
+
             val subLink = "$mainUrl/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=$subjectId&streamId=$streamId"
             val subHeaders = buildAuthHeaders("GET", subLink)
             val subResponse = app.get(subLink, headers = subHeaders)
@@ -1105,19 +1189,25 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ) {
         try {
-            val playUrl = "$mainUrl/wefeed-mobile-bff/subject-api/play-info?subjectId=$subjectId&se=$season&ep=$episode"
-            var playHeaders = buildAuthHeaders("GET", playUrl)
-            var response = app.get(playUrl, headers = playHeaders)
-            if (response.code == 401 || response.code == 441) {
-                fetchAnonymousToken(forceRefresh = true)
-                playHeaders = buildAuthHeaders("GET", playUrl)
-                response = app.get(playUrl, headers = playHeaders)
+            var playData: JsonNode? = null
+            for (path in listOf("play-info/v2", "play-info")) {
+                val playUrl = "$mainUrl/wefeed-mobile-bff/subject-api/$path?subjectId=$subjectId&se=$season&ep=$episode"
+                var playHeaders = buildAuthHeaders("GET", playUrl)
+                var response = app.get(playUrl, headers = playHeaders)
+                if (response.code == 401 || response.code == 441) {
+                    fetchAnonymousToken(forceRefresh = true)
+                    playHeaders = buildAuthHeaders("GET", playUrl)
+                    response = app.get(playUrl, headers = playHeaders)
+                }
+                if (response.code != 200) continue
+                val data = mapper.readTree(response.text).get("data") ?: continue
+                playData = data
+                break
             }
-            if (response.code != 200) return
-            val playData = mapper.readTree(response.text).get("data") ?: return
+            playData ?: return
             val streams = playData.get("streams")
             if (streams != null && streams.isArray && streams.size() > 0) {
-                // dash variants first so adaptive streams sort to the top
+
                 val sortedStreams = streams.sortedByDescending { stream ->
                     val url = stream.get("url")?.asText() ?: ""
                     val format = stream.get("format")?.asText() ?: ""
@@ -1128,14 +1218,13 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                         val rawStreamUrl = stream.get("url")?.asText() ?: continue
                         val format = stream.get("format")?.asText() ?: ""
                         val resolutions = stream.get("resolutions")?.asText() ?: ""
-                        // plain mp4 mirrors never carry a sign cookie
+
                         val signCookie = stream.get("signCookie")?.asText()?.takeUnless { it.isNullOrEmpty() }
                         val streamId = stream.get("id")?.asText() ?: "$subjectId|$season|$episode"
                         val quality = getHighestQuality(resolutions)
                         val policyUrl = extractPolicyResource(signCookie)
                         val finalStreamUrl = policyUrl ?: rawStreamUrl
-                        if (finalStreamUrl.contains("b164fbfb4347792950bdfbfb563d39d9")) continue
-                        if (finalStreamUrl == rawStreamUrl && rawStreamUrl.contains("/other/2026/09/")) continue
+                        if (isDecoyStream(stream, finalStreamUrl)) continue
                         val isDash = format.equals("DASH", true) || finalStreamUrl.contains(".mpd")
                         val type = when {
                             isDash -> ExtractorLinkType.DASH
@@ -1171,8 +1260,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                 }
             }
 
-            // external mirrors are per resolution links keyed by season and
-            // episode, only the requested position is used
             val fallbackUrl = "$mainUrl/wefeed-mobile-bff/subject-api/get?subjectId=$subjectId"
             val fallbackHeaders = buildAuthHeaders("GET", fallbackUrl)
             val fallbackResponse = app.get(fallbackUrl, headers = fallbackHeaders)
@@ -1224,8 +1311,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             try {
                 val json = normalizedData.removePrefix("sport_match:")
                 val matchData = mapper.readValue(json, SportMatchData::class.java)
-                // the detail endpoint carries fresher channels than the list
-                // response, merge both before emitting
+
                 var freshPlayPath: String? = null
                 var freshPlaySources: List<SportPlaySource>? = null
                 try {
@@ -1367,7 +1453,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             }
         }
 
-        // the original track leads the list, every dub resolves in parallel
         val dubList = ArrayList<Triple<String, String, String?>>()
         var originalLanguageName = "Original"
         subjectData?.get("dubs")?.forEach { dub ->
@@ -1384,13 +1469,11 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
         NetNaijaAppSources.register(dubList.map { NetNaijaAppSources.labelOf(it.second) })
 
-        // a track turned off in the settings is skipped entirely, its play
-        // endpoint is never touched
         val activeDubs = dubList.filter { NetNaijaAppSources.isEnabled(NetNaijaAppSources.labelOf(it.second)) }
 
         activeDubs.amap { (subjectId, language, initialDubDetailUrl) ->
             try {
-                // a dub without a detail url needs a subject record lookup, the dubs entry already knows the page
+
                 var currentDetailUrl: String? = initialDubDetailUrl
                 var dubPath: String? = mainDetailPath
                 if (subjectId != originalSubjectId && currentDetailUrl.isNullOrBlank()) {
@@ -1420,7 +1503,9 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
                 val pathParam = dubPath ?: ""
                 val candidateDomains = LinkedHashSet<String>()
+                candidateDomains.add(fetchWebPlayerDomain())
                 dubDomain?.trimEnd('/')?.let { candidateDomains.add(it) }
+                candidateDomains.add("https://mzfi.me")
                 candidateDomains.addAll(WEB_DOMAINS)
 
                 val captionsLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -1444,21 +1529,25 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                         if (!bearerToken.isNullOrBlank()) {
                             webHeaders["Authorization"] = "Bearer $bearerToken"
                         }
-                        val webResp = app.get(playUrl, headers = webHeaders)
-                        if (webResp.code != 200) continue
-                        val webData = mapper.readTree(webResp.text).get("data") ?: continue
+                        val webResp = rawGetText(playUrl, webHeaders) ?: continue
+                        if (webResp.first != 200) continue
+                        val webData = mapper.readTree(webResp.second).get("data") ?: continue
                         val dashItems = webData.get("dash")
                         val streamItems = webData.get("streams")
                         val hlsItems = webData.get("hls")
-                        val hasStreams = (dashItems != null && dashItems.isArray && dashItems.size() > 0) ||
-                            (streamItems != null && streamItems.isArray && streamItems.size() > 0) ||
-                            (hlsItems != null && hlsItems.isArray && hlsItems.size() > 0)
-                        if (!hasStreams) continue
+                        fun hasReal(items: JsonNode?): Boolean {
+                            if (items == null || !items.isArray) return false
+                            return items.any { item ->
+                                val rawUrl = item.get("url")?.asText().orEmpty()
+                                val fin = extractPolicyResource(item.get("signCookie")?.asText()) ?: rawUrl
+                                rawUrl.isNotBlank() && !isDecoyStream(item, fin)
+                            }
+                        }
+                        if (!hasReal(dashItems) && !hasReal(streamItems) && !hasReal(hlsItems)) continue
 
                         suspend fun emitWebStream(item: JsonNode, kind: String) {
                             val rawStreamUrl = item.get("url")?.asText() ?: return
-                            // mp4 mirrors ship without a sign cookie, it is
-                            // only required by the signed cdn hosts
+
                             val signCookie = item.get("signCookie")?.asText()?.takeUnless { it.isBlank() }
                             val signHeaderKey = item.get("signHeaderKey")?.asText()?.takeUnless { it.isBlank() } ?: "X-MB-Token"
                             val streamId = item.get("id")?.asText() ?: "$subjectId|$season|$episode"
@@ -1466,10 +1555,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                             val quality = getHighestQuality(resolutions)
                             val policyUrl = extractPolicyResource(signCookie)
                             val finalStreamUrl = policyUrl ?: rawStreamUrl
-                            // known broken resource ids and a bad upload month
-                            // never reach the player
-                            if (finalStreamUrl.contains("b164fbfb4347792950bdfbfb563d39d9")) return
-                            if (finalStreamUrl == rawStreamUrl && rawStreamUrl.contains("/other/2026/09/")) return
+                            if (isDecoyStream(item, finalStreamUrl)) return
                             val isDash = kind.equals("DASH", true) || finalStreamUrl.contains(".mpd")
                             val type = when {
                                 isDash -> ExtractorLinkType.DASH
@@ -1519,8 +1605,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                                 for (item in streamItems) emitWebStream(item, "MP4")
                             }
                         } catch (_: Exception) {}
-                        // the first domain carrying streams wins, native
-                        // mobile streams only run when no web domain worked
+
                         webStreamsEmitted = true
                         return@amap
                     } catch (e: Exception) {

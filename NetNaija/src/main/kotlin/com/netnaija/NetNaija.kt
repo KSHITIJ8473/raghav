@@ -23,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
@@ -71,20 +72,13 @@ class NetNaija : MainAPI() {
         "User-Agent" to ua
     )
 
-    // the play endpoint hands back the trailer file unless the browser
-    // headers the site sends are present
-    private fun siteHeaders(extra: Map<String, String> = emptyMap()): Map<String, String> =
-        mapOf(
-            "X-Fetc-Url" to "h5sec\u00A0",
-            "X-Fetch-Thief" to "everyday\u00A0"
-        ) + extra
+    private var webDomainCache: String? = null
+    private var webDomainCacheAt = 0L
 
-    // browse channels used by the site's movies / tv-series / animated-series pages
     private val moviesChannel = 1
     private val seriesChannel = 2
     private val animeChannel = 1006
 
-    // ranking menu ids from the site's ranking-list page
     private val trendingAnimeRanking = "62133389738001440"
     private val top100AnimeRanking = "1513079728666723416"
 
@@ -126,7 +120,6 @@ class NetNaija : MainAPI() {
         }
     }
 
-    // rows all want a token at once, single flight on the lightest list endpoint
     private suspend fun ensureToken(): String {
         if (tokenAlive(jwtToken)) return jwtToken!!
         return tokenMutex.withLock {
@@ -142,7 +135,6 @@ class NetNaija : MainAPI() {
         }
     }
 
-    // play calls need the cookie, list calls need the bearer
     private suspend fun authHeaders(extra: Map<String, String> = emptyMap()): Map<String, String> {
         val token = ensureToken()
         val headers = baseHeaders.toMutableMap()
@@ -156,8 +148,6 @@ class NetNaija : MainAPI() {
         return headers
     }
 
-    // one /home response holds every section and the rows load in parallel,
-    // so cache it behind the mutex and share across them
     private val homeMutex = Mutex()
     private val homeCacheTtl = 10 * 60_000L
 
@@ -167,7 +157,6 @@ class NetNaija : MainAPI() {
     @Volatile
     private var homeCacheTime = 0L
 
-    // /home sections are region targeted, build the rows from whatever it returns
     @Volatile
     private var dynamicRows: List<MainPageData> = emptyList()
 
@@ -196,7 +185,6 @@ class NetNaija : MainAPI() {
         return future
     }
 
-    // block briefly for the first /home on worker threads, never on the ui thread
     private fun awaitHomeRows() {
         if (homeRowsFresh()) return
         try {
@@ -241,7 +229,7 @@ class NetNaija : MainAPI() {
                 homeSectionsCache = byTitle
                 homeCacheTime = System.currentTimeMillis()
                 val rows = buildDynamicRows(byTitle)
-                // keep the old list when unchanged so row indexes stay stable for pagination
+
                 if (rows.map { it.data } != dynamicRows.map { it.data }) {
                     dynamicRows = rows
                 }
@@ -282,7 +270,6 @@ class NetNaija : MainAPI() {
             return rows
         }
 
-    // the site decorates section titles with emoji and symbols
     private fun cleanSectionTitle(title: String): String =
         title.replace(Regex("[^\\p{L}\\p{N} &+\\[\\]().'-]"), "").trim()
 
@@ -326,7 +313,7 @@ class NetNaija : MainAPI() {
                 }
 
                 key.startsWith("home:") -> {
-                    // curated site sections carry a fixed set of items
+
                     if (page > 1) return newHomePageResponse(request.name, emptyList(), hasNext = false)
                     val rawTitle = key.removePrefix("home:")
                     val items = homeSections()[rawTitle].orEmpty().mapNotNull { it.toSearchResponse() }
@@ -345,8 +332,7 @@ class NetNaija : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         mainUrl = FirebaseDomainHelper.getDomain("netnaija") ?: mainUrl
         if (query.isBlank()) return emptyList()
-        // the search api needs the bearer from the token bootstrap, the rendered
-        // page only backs it up for when that call gets refused
+
         apiSearch(query)?.let { return it }
         return try {
             val html = app.get(
@@ -402,7 +388,6 @@ class NetNaija : MainAPI() {
         return emptyList()
     }
 
-    // nuxt flattens the page state into one array of indexes, resolve one level at a time
     private fun resolveNuxtNode(arr: ArrayNode, idx: Int, depth: Int): Any? {
         if (idx < 0 || idx >= arr.size() || depth > 8) return null
         return when (val node = arr.get(idx)) {
@@ -488,7 +473,7 @@ class NetNaija : MainAPI() {
             NetNaijaSources.register(dubs.mapNotNull { sourceLabel(it) })
 
             if (tvType == TvType.Movie || seasons.isEmpty()) {
-                // store all dub subjectIds so loadLinks can fetch each audio
+
                 val movieData = NetNaijaEpisodeData(dubs = dubs, season = 0, episode = 0).toJson()
                 return newMovieLoadResponse(title, url, tvType, movieData) {
                     this.posterUrl = poster
@@ -534,8 +519,6 @@ class NetNaija : MainAPI() {
         }
     }
 
-    // the site has no title artwork of its own, pull the official clear logo
-    // from tmdb so the info page shows the real poster typography
     private suspend fun tmdbGet(path: String, params: String): JsonNode? {
         return try {
             mapper.readTree(app.get("$tmdbApi$path?api_key=$tmdbKey$params").text)
@@ -563,7 +546,6 @@ class NetNaija : MainAPI() {
             }
         }
 
-        // no english artwork, take the best voted one from any language
         var best: JsonNode? = null
         var bestVotes = -1.0
         for (node in logos) {
@@ -621,6 +603,181 @@ class NetNaija : MainAPI() {
         }
     }
 
+    private suspend fun rawGetText(url: String, headers: Map<String, String>): Pair<Int, String>? {
+        return withContext(Dispatchers.IO) {
+            try {
+                val uri = java.net.URI(url)
+                val host = uri.host ?: return@withContext null
+                val port = if (uri.port > 0) uri.port else 443
+                val path = buildString {
+                    append(uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/")
+                    if (!uri.rawQuery.isNullOrEmpty()) append("?").append(uri.rawQuery)
+                }
+                val plain = java.net.Socket()
+                plain.connect(java.net.InetSocketAddress(host, port), 15000)
+                plain.soTimeout = 15000
+                val sock = (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory)
+                    .createSocket(plain, host, port, true)
+                sock.soTimeout = 15000
+                sock.use { socket ->
+                    val sslSocket = socket as javax.net.ssl.SSLSocket
+                    sslSocket.startHandshake()
+                    val req = buildString {
+                        append("GET ").append(path).append(" HTTP/1.1\r\n")
+                        append("Host: ").append(host).append("\r\n")
+                        headers.forEach { (k, v) -> append(k).append(": ").append(v).append("\r\n") }
+                        append("x-fetc-url: h5sec\u00A0\r\n")
+                        append("x-fetch-thief: everyday\u00A0\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    sslSocket.getOutputStream().write(req.toByteArray(Charsets.ISO_8859_1))
+                    sslSocket.getOutputStream().flush()
+                    val raw = sslSocket.getInputStream().readBytes()
+                    var split = -1
+                    for (i in 0 until raw.size - 3) {
+                        if (raw[i] == 13.toByte() && raw[i + 1] == 10.toByte() && raw[i + 2] == 13.toByte() && raw[i + 3] == 10.toByte()) {
+                            split = i
+                            break
+                        }
+                    }
+                    if (split < 0) return@use null
+                    val head = String(raw, 0, split, Charsets.ISO_8859_1)
+                    val code = Regex("^HTTP/\\d\\.\\d\\s+(\\d{3})").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                    var body = raw.copyOfRange(split + 4, raw.size)
+                    if (head.contains("transfer-encoding: chunked", true)) body = decodeChunked(body)
+                    code to String(body, Charsets.UTF_8)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                null
+            }
+        }
+    }
+
+    private fun decodeChunked(data: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < data.size) {
+            var end = -1
+            for (j in i until data.size - 1) {
+                if (data[j] == 13.toByte() && data[j + 1] == 10.toByte()) { end = j; break }
+            }
+            if (end < 0) break
+            val size = String(data, i, end - i, Charsets.ISO_8859_1).trim().substringBefore(";").toIntOrNull(16) ?: break
+            if (size <= 0) break
+            val from = end + 2
+            out.write(data, from, minOf(size, data.size - from))
+            i = from + size + 2
+        }
+        return out.toByteArray()
+    }
+
+    private fun isDecoyStream(stream: JsonNode, finalUrl: String): Boolean {
+        if (finalUrl.contains("b164fbfb4347792950bdfbfb563d39d9")) return true
+        if (finalUrl.contains("80da52722ee7de7a4303290af6783424")) return true
+        if (finalUrl.contains("macdn.aoneroom.com/other/")) return true
+        val duration = stream.get("duration")?.asLong(0L) ?: 0L
+        return duration in 1..299
+    }
+
+    private fun extractPolicyResource(signCookie: String?): String? {
+        if (signCookie.isNullOrBlank()) return null
+        Regex("Edge-Cache-Cookie=urlprefix=([^:;\\s]+)").find(signCookie)?.let { match ->
+            return try {
+                val std = match.groupValues[1].replace('_', '/').replace('-', '+')
+                val padded = std + "=".repeat((4 - std.length % 4) % 4)
+                val decoded = String(java.util.Base64.getUrlDecoder().decode(padded)).trimEnd('/')
+                if (decoded.contains("/hls/")) "$decoded/local.m3u8" else "$decoded/index.mpd"
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val policyRaw = Regex("CloudFront-Policy=([^;]+)").find(signCookie)?.groupValues?.get(1) ?: return null
+        val candidates = listOf(
+            policyRaw.replace('-', '+').replace('~', '/').replace('_', '='),
+            policyRaw.replace('-', '+').replace('_', '/')
+        )
+        for (cand in candidates) {
+            try {
+                val padded = cand + "=".repeat((4 - cand.length % 4) % 4)
+                val decoded = String(java.util.Base64.getDecoder().decode(padded))
+                val resource = mapper.readTree(decoded)?.get("Statement")?.get(0)?.get("Resource")?.asText() ?: continue
+                val trimmed = resource.trimEnd('*', '/')
+                return if (trimmed.endsWith(".mpd", true)) trimmed else "$trimmed/index.mpd"
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private suspend fun fetchWebDomain(): String {
+        val now = System.currentTimeMillis()
+        webDomainCache?.takeIf { now - webDomainCacheAt < 300000 }?.let { return it }
+        val host = try {
+            java.net.URI(mainUrl).host ?: "netnaija.film"
+        } catch (_: Exception) {
+            "netnaija.film"
+        }
+        val fetched = try {
+            val resp = app.get(
+                "$apiUrl/wefeed-h5api-bff/media-player/get-domain?host=$host",
+                headers = mapOf(
+                    "User-Agent" to ua,
+                    "Referer" to "$mainUrl/",
+                    "Origin" to mainUrl,
+                    "Accept" to "application/json"
+                )
+            )
+            if (resp.code == 200) {
+                mapper.readTree(resp.text)?.get("data")?.asText()?.takeUnless { it.isBlank() }?.trimEnd('/')
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        val domain = fetched?.takeIf { it.startsWith("http") } ?: "https://mzfi.me"
+        webDomainCache = domain
+        webDomainCacheAt = now
+        return domain
+    }
+
+    private data class PlayRoute(val url: String, val headers: Map<String, String>)
+
+    private suspend fun playRoutes(subjectId: String, detailPath: String, season: Int, episode: Int): List<PlayRoute> {
+        val routes = ArrayList<PlayRoute>()
+        routes.add(
+            PlayRoute(
+                "$bff/subject/play?subjectId=$subjectId&se=$season&ep=$episode&detailPath=$detailPath",
+                mapOf(
+                    "User-Agent" to ua,
+                    "Accept" to "application/json",
+                    "Origin" to mainUrl,
+                    "Referer" to "$mainUrl/videoPlayPage/$detailPath",
+                    "X-Source" to "webNetnaijaSite",
+                    "X-Client-Info" to """{"timezone":"Asia/Kolkata"}"""
+                )
+            )
+        )
+        val domains = LinkedHashSet<String>()
+        domains.add(fetchWebDomain())
+        domains.addAll(listOf("https://mzfi.me", "https://123moviesfree.club", "https://movie-box.co", "https://movieboxonline.net", "https://netnaija.film", "https://movieboxhd.net"))
+        domains.forEach { domain ->
+            val clean = domain.trimEnd('/')
+            routes.add(
+                PlayRoute(
+                    "$clean/wefeed-h5api-bff/subject/play?subjectId=$subjectId&se=$season&ep=$episode&detailPath=$detailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1",
+                    mapOf(
+                        "User-Agent" to ua,
+                        "Accept" to "application/json",
+                        "Origin" to clean,
+                        "Referer" to "$clean/movies/$detailPath?id=$subjectId&type=/movie/detail&detailSe=&detailEp=&lang=en",
+                        "X-Client-Info" to """{"timezone":"Asia/Calcutta"}"""
+                    )
+                )
+            )
+        }
+        return routes
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -635,106 +792,138 @@ class NetNaija : MainAPI() {
 
         NetNaijaSources.register(epData.dubs.mapNotNull { sourceLabel(it) })
 
-        // a source turned off in the settings is skipped entirely, its play
-        // endpoint is never touched
         val dubs = epData.dubs.filter { dub ->
             sourceLabel(dub)?.let { NetNaijaSources.isEnabled(it) } == true
         }
         var found = false
 
-        // soft subs only hang off the original audio stream, pull them once at the end
         var captionStream: Triple<String, String, String>? = null
 
-        // one source per audio track, cloudstream's audioTracks can't handle dash manifests
         dubs.forEach { dub ->
             val dubSubjectId = dub.subjectId ?: return@forEach
             val dubDetailPath = dub.detailPath ?: return@forEach
             val label = sourceLabel(dub)
             if (label == null) return@forEach
 
-            val playReferer = "$mainUrl/videoPlayPage/$dubDetailPath"
-            val headers = authHeaders(siteHeaders(mapOf(
-                "X-Source" to "webNetnaijaSite",
-                "Referer" to playReferer
-            )))
+            fun signedHeaders(node: JsonNode): Map<String, String> {
+                val sign = node.get("signCookie")?.asText()?.takeUnless { it.isBlank() }
+                if (sign == null) return playHeaders
+                val key = node.get("signHeaderKey")?.asText()?.takeUnless { it.isBlank() } ?: "X-MB-Token"
+                return playHeaders + mapOf(key to sign, "Cookie" to sign)
+            }
+            fun resolvedUrl(node: JsonNode): String? {
+                val raw = node.get("url")?.asText()?.takeUnless { it.isBlank() } ?: return null
+                return extractPolicyResource(node.get("signCookie")?.asText()) ?: raw
+            }
+            fun qualityOf(node: JsonNode): Int {
+                val text = node.get("resolutions")?.asText() ?: node.get("resolution")?.asText() ?: ""
+                return text.split(",").firstOrNull()?.trim()?.toIntOrNull() ?: Qualities.Unknown.value
+            }
+            fun noteCaption(node: JsonNode) {
+                if (dub.original != true && captionStream != null) return
+                val id = node.get("id")?.asText()?.takeUnless { it.isBlank() } ?: return
+                captionStream = Triple(id, dubSubjectId, dubDetailPath)
+            }
 
-            val playUrl = "$bff/subject/play?subjectId=$dubSubjectId" +
-                "&se=${epData.season}&ep=${epData.episode}&detailPath=$dubDetailPath"
-
-            val playData = try {
-                val resp = app.get(playUrl, headers = headers)
-                extractTokenFromResponse(resp)
-                parseJson<NetNaijaPlayResponse>(resp.text).data
-            } catch (_: Exception) {
-                return@forEach
-            } ?: return@forEach
-
-            val mp4Streams = playData.streams ?: emptyList()
-            mp4Streams.forEach { stream ->
-                val url = stream.url ?: return@forEach
-                val resolution = stream.resolutions ?: return@forEach
-                if (stream.vipLocked == true) return@forEach
-                // trailer preview the endpoint returns when it refuses a play
-                if (resolution.isBlank() && url.contains("/other/")) return@forEach
-
-                val qualityInt = resolution.toIntOrNull()
-                val qualityLabel = when (qualityInt) {
-                    360 -> Qualities.P360.value
-                    480 -> Qualities.P480.value
-                    720 -> Qualities.P720.value
-                    1080 -> Qualities.P1080.value
-                    else -> Qualities.Unknown.value
+            var playRoot: JsonNode? = null
+            for (route in playRoutes(dubSubjectId, dubDetailPath, epData.season, epData.episode)) {
+                val text = rawGetText(route.url, route.headers)?.second ?: continue
+                val root = try {
+                    mapper.readTree(text)?.get("data")
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                val hasReal = listOf("streams", "dash", "hls").any { key ->
+                    root.get(key)?.any { node ->
+                        val rawUrl = node.get("url")?.asText().orEmpty()
+                        val finalUrl = extractPolicyResource(node.get("signCookie")?.asText()) ?: rawUrl
+                        rawUrl.isNotBlank() && !isDecoyStream(node, finalUrl) && node.get("vipLocked")?.asBoolean(false) != true
+                    } == true
                 }
-                val sizeBytes = stream.size?.toLongOrNull() ?: 0
+                if (hasReal) {
+                    playRoot = root
+                    break
+                }
+            }
+
+            if (playRoot == null) {
+                val dlHeaders = mapOf(
+                    "User-Agent" to ua,
+                    "Accept" to "application/json",
+                    "Origin" to mainUrl,
+                    "Referer" to "$mainUrl/videoPlayPage/$dubDetailPath",
+                    "X-Source" to "webNetnaijaSite",
+                    "X-Client-Info" to """{"timezone":"Asia/Kolkata"}"""
+                )
+                val dlUrl = "$bff/subject/download?subjectId=$dubSubjectId&se=${epData.season}&ep=${epData.episode}&detailPath=$dubDetailPath"
+                val dlText = rawGetText(dlUrl, dlHeaders)?.second
+                val downloads = dlText?.let {
+                    try {
+                        mapper.readTree(it)?.get("data")?.get("downloads")
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                downloads?.forEach { node ->
+                    val url = resolvedUrl(node) ?: return@forEach
+                    if (isDecoyStream(node, url)) return@forEach
+                    val resolution = node.get("resolution")?.asText() ?: node.get("resolutions")?.asText() ?: ""
+                    val sizeBytes = node.get("size")?.asText()?.toLongOrNull() ?: 0L
+                    val sizeLabel = if (sizeBytes > 0) " (${sizeBytes / (1024 * 1024)}MB)" else ""
+                    callback.invoke(
+                        newExtractorLink("NetNaija $label", "$label ${resolution}p$sizeLabel", url, type = ExtractorLinkType.VIDEO) {
+                            this.referer = "$mainUrl/"
+                            this.quality = qualityOf(node)
+                            this.headers = signedHeaders(node)
+                        }
+                    )
+                    noteCaption(node)
+                    found = true
+                }
+                return@forEach
+            }
+
+            playRoot.get("streams")?.forEach { node ->
+                val url = resolvedUrl(node) ?: return@forEach
+                if (node.get("vipLocked")?.asBoolean(false) == true) return@forEach
+                if (isDecoyStream(node, url)) return@forEach
+                val resolution = node.get("resolutions")?.asText() ?: ""
+                val sizeBytes = node.get("size")?.asText()?.toLongOrNull() ?: 0L
                 val sizeLabel = if (sizeBytes > 0) " (${sizeBytes / (1024 * 1024)}MB)" else ""
-
                 callback.invoke(
-                    newExtractorLink(
-                        "NetNaija $label",
-                        "$label ${resolution}p${sizeLabel}",
-                        url,
-                        type = ExtractorLinkType.VIDEO
-                    ) {
+                    newExtractorLink("NetNaija $label", "$label ${resolution}p$sizeLabel", url, type = ExtractorLinkType.VIDEO) {
                         this.referer = "$mainUrl/"
-                        this.quality = qualityLabel
-                        this.headers = playHeaders
+                        this.quality = qualityOf(node)
+                        this.headers = signedHeaders(node)
                     }
                 )
+                noteCaption(node)
                 found = true
             }
 
-            if ((dub.original == true || captionStream == null) && mp4Streams.isNotEmpty()) {
-                mp4Streams.firstOrNull { it.id != null && !(it.resolutions.isNullOrBlank() && (it.url?.contains("/other/") == true)) }
-                    ?.id?.let { streamId ->
-                        captionStream = Triple(streamId, dubSubjectId, dubDetailPath)
-                    }
-            }
-
-            playData.dash?.forEach { dashStream ->
-                val url = dashStream.url ?: return@forEach
+            playRoot.get("dash")?.forEach { node ->
+                val url = resolvedUrl(node) ?: return@forEach
+                if (isDecoyStream(node, url)) return@forEach
                 callback.invoke(
-                    newExtractorLink(
-                        "NetNaija $label",
-                        "$label DASH (Adaptive)",
-                        url,
-                        type = ExtractorLinkType.DASH
-                    ) {
+                    newExtractorLink("NetNaija $label", "$label DASH (Adaptive)", url, type = ExtractorLinkType.DASH) {
                         this.referer = "$mainUrl/"
-                        this.headers = playHeaders
+                        this.headers = signedHeaders(node)
                     }
                 )
+                noteCaption(node)
                 found = true
             }
 
-            playData.hls?.forEach { hlsStream ->
-                val url = hlsStream.url ?: return@forEach
-                val resolution = hlsStream.resolutions ?: "0"
+            playRoot.get("hls")?.forEach { node ->
+                val url = resolvedUrl(node) ?: return@forEach
+                if (isDecoyStream(node, url)) return@forEach
+                val resolution = node.get("resolutions")?.asText() ?: "0"
                 try {
                     M3u8Helper.generateM3u8(
                         "NetNaija $label HLS ${resolution}p",
                         url,
                         "$mainUrl/",
-                        headers = playHeaders
+                        headers = signedHeaders(node)
                     ).forEach(callback)
                     found = true
                 } catch (e: Exception) {
@@ -743,14 +932,15 @@ class NetNaija : MainAPI() {
                             "NetNaija $label",
                             "$label HLS ${resolution}p",
                             url,
-                            type = ExtractorLinkType.M3U8
+                            type = if (url.contains(".mpd")) ExtractorLinkType.DASH else ExtractorLinkType.M3U8
                         ) {
                             this.referer = "$mainUrl/"
-                            this.headers = playHeaders
+                            this.headers = signedHeaders(node)
                         }
                     )
                     found = true
                 }
+                noteCaption(node)
             }
         }
 
@@ -761,7 +951,6 @@ class NetNaija : MainAPI() {
         return found
     }
 
-    // "English dub" -> English Dub, "Arabic sub" -> Arabic Hardsub
     private fun sourceLabel(dub: NetNaijaDub): String? {
         val lanName = dub.lanName ?: return null
         if (dub.original == true) return "Original"
@@ -784,8 +973,21 @@ class NetNaija : MainAPI() {
         try {
             val captionUrl = "$bff/subject/caption" +
                 "?format=MP4&id=$streamId&subjectId=$subjectId&detailPath=$detailPath"
-            val response = app.get(captionUrl, headers = authHeaders(siteHeaders(mapOf("X-Source" to "webNetnaijaSite"))))
-            val data = parseJson<NetNaijaCaptionResponse>(response.text).data
+            val captionHeaders = mapOf(
+                "User-Agent" to ua,
+                "Accept" to "application/json",
+                "Origin" to mainUrl,
+                "Referer" to "$mainUrl/videoPlayPage/$detailPath",
+                "X-Source" to "webNetnaijaSite",
+                "X-Client-Info" to """{"timezone":"Asia/Kolkata"}"""
+            )
+            val data = rawGetText(captionUrl, captionHeaders)?.second?.let {
+                try {
+                    parseJson<NetNaijaCaptionResponse>(it).data
+                } catch (_: Exception) {
+                    null
+                }
+            }
             data?.captions?.forEach { caption ->
                 val url = caption.url ?: return@forEach
                 val lang = caption.lanName ?: caption.lan ?: "Unknown"

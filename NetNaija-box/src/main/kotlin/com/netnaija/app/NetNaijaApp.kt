@@ -645,7 +645,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         var headers = if (isRanking) {
             buildAuthHeaders("GET", url)
         } else {
-            buildAuthHeaders("POST", url, "application/json; charset=utf-8", body = bodyJson)
+            buildAuthHeaders("POST", url, "application/json", body = bodyJson)
         }
         var response = if (isRanking) {
             app.get(url, headers = headers)
@@ -658,7 +658,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             headers = if (isRanking) {
                 buildAuthHeaders("GET", url)
             } else {
-                buildAuthHeaders("POST", url, "application/json; charset=utf-8", body = bodyJson)
+                buildAuthHeaders("POST", url, "application/json", body = bodyJson)
             }
             response = if (isRanking) {
                 app.get(url, headers = headers)
@@ -705,12 +705,12 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         val bodyJson = "{\"page\": $page, \"perPage\": 20, \"keyword\": \"$query\", \"restrictKid\": $restrictKid}"
         val requestBody = bodyJson.toRequestBody("application/json".toMediaType())
 
-        var headers = buildAuthHeaders("POST", url, "application/json; charset=utf-8", body = bodyJson)
+        var headers = buildAuthHeaders("POST", url, "application/json", body = bodyJson)
         var response = app.post(url, headers = headers, requestBody = requestBody)
         if (response.code == 401 || response.code == 441) {
             bearerToken = null
             sharedPref?.edit()?.remove(PREF_TOKEN_KEY)?.apply()
-            headers = buildAuthHeaders("POST", url, "application/json; charset=utf-8", body = bodyJson)
+            headers = buildAuthHeaders("POST", url, "application/json", body = bodyJson)
             response = app.post(url, headers = headers, requestBody = requestBody)
         }
         persistTokenFromXUser(response.headers["x-user"])
@@ -809,12 +809,12 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             val recUrl = "$mainUrl/wefeed-mobile-bff/subject-api/detail-rec"
             val bodyJson = "{\"subjectId\":\"$subjectId\",\"page\":1,\"perPage\":20}"
             val requestBody = bodyJson.toRequestBody("application/json".toMediaType())
-            var headers = buildAuthHeaders("POST", recUrl, "application/json; charset=utf-8", body = bodyJson)
+            var headers = buildAuthHeaders("POST", recUrl, "application/json", body = bodyJson)
             var response = app.post(recUrl, headers = headers, requestBody = requestBody)
             if (response.code == 401 || response.code == 441) {
                 bearerToken = null
                 sharedPref?.edit()?.remove(PREF_TOKEN_KEY)?.apply()
-                headers = buildAuthHeaders("POST", recUrl, "application/json; charset=utf-8", body = bodyJson)
+                headers = buildAuthHeaders("POST", recUrl, "application/json", body = bodyJson)
                 response = app.post(recUrl, headers = headers, requestBody = requestBody)
             }
             persistTokenFromXUser(response.headers["x-user"])

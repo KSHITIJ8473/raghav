@@ -80,6 +80,9 @@ internal object NetNaijaSite {
         val url: String? = null,
         val resolutions: String? = null,
         val size: String? = null,
+        val duration: Long? = null,
+        val signCookie: String? = null,
+        val signHeaderKey: String? = null,
         val vipLocked: Boolean? = null
     )
 
@@ -161,6 +164,162 @@ internal object NetNaijaSite {
         }
         h.putAll(extra)
         return h
+    }
+
+    private var webDomainCache: String? = null
+    private var webDomainCacheAt = 0L
+
+    private suspend fun rawGetText(url: String, headers: Map<String, String>): Pair<Int, String>? {
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            try {
+                val uri = java.net.URI(url)
+                val host = uri.host ?: return@withContext null
+                val port = if (uri.port > 0) uri.port else 443
+                val path = buildString {
+                    append(uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/")
+                    if (!uri.rawQuery.isNullOrEmpty()) append("?").append(uri.rawQuery)
+                }
+                val plain = java.net.Socket()
+                plain.connect(java.net.InetSocketAddress(host, port), 15000)
+                plain.soTimeout = 15000
+                val sock = (javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory)
+                    .createSocket(plain, host, port, true)
+                sock.soTimeout = 15000
+                sock.use { socket ->
+                    val sslSocket = socket as javax.net.ssl.SSLSocket
+                    sslSocket.startHandshake()
+                    val req = buildString {
+                        append("GET ").append(path).append(" HTTP/1.1\r\n")
+                        append("Host: ").append(host).append("\r\n")
+                        headers.forEach { (k, v) -> append(k).append(": ").append(v).append("\r\n") }
+                        append("x-fetc-url: h5sec\u00A0\r\n")
+                        append("x-fetch-thief: everyday\u00A0\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    sslSocket.getOutputStream().write(req.toByteArray(Charsets.ISO_8859_1))
+                    sslSocket.getOutputStream().flush()
+                    val raw = sslSocket.getInputStream().readBytes()
+                    var split = -1
+                    for (i in 0 until raw.size - 3) {
+                        if (raw[i] == 13.toByte() && raw[i + 1] == 10.toByte() && raw[i + 2] == 13.toByte() && raw[i + 3] == 10.toByte()) {
+                            split = i
+                            break
+                        }
+                    }
+                    if (split < 0) return@use null
+                    val head = String(raw, 0, split, Charsets.ISO_8859_1)
+                    val code = Regex("^HTTP/\\d\\.\\d\\s+(\\d{3})").find(head)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                    var body = raw.copyOfRange(split + 4, raw.size)
+                    if (head.contains("transfer-encoding: chunked", true)) body = decodeChunked(body)
+                    code to String(body, Charsets.UTF_8)
+                }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                null
+            }
+        }
+    }
+
+    private fun decodeChunked(data: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < data.size) {
+            var end = -1
+            for (j in i until data.size - 1) {
+                if (data[j] == 13.toByte() && data[j + 1] == 10.toByte()) { end = j; break }
+            }
+            if (end < 0) break
+            val size = String(data, i, end - i, Charsets.ISO_8859_1).trim().substringBefore(";").toIntOrNull(16) ?: break
+            if (size <= 0) break
+            val from = end + 2
+            out.write(data, from, minOf(size, data.size - from))
+            i = from + size + 2
+        }
+        return out.toByteArray()
+    }
+
+    private fun isDecoy(stream: NaStream, finalUrl: String): Boolean {
+        if (finalUrl.contains("b164fbfb4347792950bdfbfb563d39d9")) return true
+        if (finalUrl.contains("80da52722ee7de7a4303290af6783424")) return true
+        if (finalUrl.contains("macdn.aoneroom.com/other/")) return true
+        val duration = stream.duration ?: 0L
+        return duration in 1..299
+    }
+
+    private fun policyUrl(stream: NaStream): String? {
+        val signCookie = stream.signCookie?.takeUnless { it.isBlank() } ?: return null
+        Regex("Edge-Cache-Cookie=urlprefix=([^:;\\s]+)").find(signCookie)?.let { match ->
+            return try {
+                val std = match.groupValues[1].replace('_', '/').replace('-', '+')
+                val padded = std + "=".repeat((4 - std.length % 4) % 4)
+                val decoded = String(java.util.Base64.getUrlDecoder().decode(padded)).trimEnd('/')
+                if (decoded.contains("/hls/")) "$decoded/local.m3u8" else "$decoded/index.mpd"
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val policyRaw = Regex("CloudFront-Policy=([^;]+)").find(signCookie)?.groupValues?.get(1) ?: return null
+        val candidates = listOf(
+            policyRaw.replace('-', '+').replace('~', '/').replace('_', '='),
+            policyRaw.replace('-', '+').replace('_', '/')
+        )
+        for (cand in candidates) {
+            try {
+                val padded = cand + "=".repeat((4 - cand.length % 4) % 4)
+                val decoded = String(java.util.Base64.getDecoder().decode(padded))
+                val statement = JSONObject(decoded).optJSONArray("Statement") ?: continue
+                val resource = statement.optJSONObject(0)?.optString("Resource")?.takeUnless { it.isBlank() } ?: continue
+                val trimmed = resource.trimEnd('*', '/')
+                return if (trimmed.endsWith(".mpd", true)) trimmed else "$trimmed/index.mpd"
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun streamHeaders(site: String, stream: NaStream): Map<String, String> {
+        val headers = mutableMapOf(
+            "Referer" to "$site/",
+            "Origin" to site,
+            "User-Agent" to NA_UA
+        )
+        val sign = stream.signCookie?.takeUnless { it.isBlank() }
+        if (sign != null) {
+            headers[stream.signHeaderKey?.takeUnless { it.isBlank() } ?: "X-MB-Token"] = sign
+            headers["Cookie"] = sign
+        }
+        return headers
+    }
+
+    private suspend fun fetchWebDomain(site: String): String {
+        val now = System.currentTimeMillis()
+        webDomainCache?.takeIf { now - webDomainCacheAt < 300000 }?.let { return it }
+        val host = try {
+            java.net.URI(site).host ?: "netnaija.film"
+        } catch (_: Exception) {
+            "netnaija.film"
+        }
+        val fetched = try {
+            val resp = app.get(
+                "$API/wefeed-h5api-bff/media-player/get-domain?host=$host",
+                headers = mapOf(
+                    "User-Agent" to NA_UA,
+                    "Referer" to "$site/",
+                    "Origin" to site,
+                    "Accept" to "application/json"
+                ),
+                timeout = 10L
+            )
+            if (resp.code == 200) {
+                JSONObject(resp.text).optString("data").takeUnless { it.isBlank() }?.trimEnd('/')
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        val domain = fetched?.takeIf { it.startsWith("http") } ?: "https://mzfi.me"
+        webDomainCache = domain
+        webDomainCacheAt = now
+        return domain
     }
 
     private fun dubLabel(dub: NaDub): String {
@@ -265,38 +424,69 @@ internal object NetNaijaSite {
                         val dubDetailPath = dub.detailPath ?: detailPath
                         val audioLabel = dubLabel(dub)
                         try {
-                            val playRes = app.get(
-                                "$BFF/subject/play",
-                                params = mapOf(
-                                    "subjectId" to dubSubjectId,
-                                    "se" to "${res.season ?: 0}",
-                                    "ep" to "${res.episode ?: 0}",
-                                    "detailPath" to dubDetailPath
-                                ),
-                                headers = authHeaders(
-                                    site,
+                            val playRoutes = ArrayList<Pair<String, Map<String, String>>>()
+                            playRoutes.add(
+                                "$BFF/subject/play?subjectId=$dubSubjectId&se=${res.season ?: 0}&ep=${res.episode ?: 0}&detailPath=$dubDetailPath" to
                                     mapOf(
+                                        "User-Agent" to NA_UA,
+                                        "Accept" to "application/json",
+                                        "Origin" to site,
+                                        "Referer" to "$site/videoPlayPage/$dubDetailPath",
                                         "X-Source" to "webNetnaijaSite",
-                                        "Referer" to "$site/videoPlayPage/$dubDetailPath"
+                                        "X-Client-Info" to """{"timezone":"Asia/Kolkata"}"""
                                     )
-                                ),
-                                timeout = 20L
                             )
-                            readToken(playRes)
-                            val play = try {
-                                AppUtils.parseJson<NaPlayResponse>(playRes.text).data
-                            } catch (_: Exception) {
-                                null
-                            } ?: return@async
-
-                            play.streams.orEmpty().filter { it.vipLocked != true }.forEach { stream ->
-                                val url = stream.url ?: return@forEach
-                                val streamHeaders = mapOf(
-                                    "Referer" to "$site/",
-                                    "Origin" to site,
-                                    "User-Agent" to NA_UA
+                            val webDomains = LinkedHashSet<String>()
+                            webDomains.add(fetchWebDomain(site))
+                            webDomains.add("https://mzfi.me")
+                            webDomains.add("https://123moviesfree.club")
+                            webDomains.add("https://movie-box.co")
+                            webDomains.forEach { domain ->
+                                val clean = domain.trimEnd('/')
+                                playRoutes.add(
+                                    "$clean/wefeed-h5api-bff/subject/play?subjectId=$dubSubjectId&se=${res.season ?: 0}&ep=${res.episode ?: 0}&detailPath=$dubDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1" to
+                                        mapOf(
+                                            "User-Agent" to NA_UA,
+                                            "Accept" to "application/json",
+                                            "Origin" to clean,
+                                            "Referer" to "$clean/movies/$dubDetailPath?id=$dubSubjectId&type=/movie/detail&detailSe=&detailEp=&lang=en",
+                                            "X-Client-Info" to """{"timezone":"Asia/Calcutta"}""",
+                                            "x-request-lang" to "en",
+                                            "x-vip-restrict" to "0",
+                                            "x-no-high-risk-restrict" to "0",
+                                            "x-source" to ""
+                                        )
                                 )
+                            }
+                            var play: NaPlayData? = null
+                            for ((routeUrl, routeHeaders) in playRoutes) {
+                                val text = rawGetText(routeUrl, routeHeaders)?.second ?: continue
+                                val parsed = try {
+                                    AppUtils.parseJson<NaPlayResponse>(text).data
+                                } catch (_: Exception) {
+                                    null
+                                } ?: continue
+                                val hasReal = listOf(parsed.streams, parsed.dash, parsed.hls).any { list ->
+                                    list.orEmpty().any { stream ->
+                                        val rawUrl = stream.url?.takeUnless { it.isBlank() }
+                                        rawUrl != null && stream.vipLocked != true && !isDecoy(stream, policyUrl(stream) ?: rawUrl)
+                                    }
+                                }
+                                if (hasReal) {
+                                    play = parsed
+                                    break
+                                }
+                            }
+                            val playData = play ?: return@async
+                            var emittedStreamId: String? = null
+
+                            playData.streams.orEmpty().filter { it.vipLocked != true }.forEach { stream ->
+                                val rawUrl = stream.url ?: return@forEach
+                                val url = policyUrl(stream) ?: rawUrl
+                                if (isDecoy(stream, url)) return@forEach
+                                val streamHeaders = streamHeaders(site, stream)
                                 if (!PlayNet.alive(url, ExtractorLinkType.VIDEO, headers = streamHeaders)) return@forEach
+                                if (emittedStreamId == null) emittedStreamId = stream.id
                                 val quality = stream.resolutions?.toIntOrNull() ?: Qualities.Unknown.value
                                 val sizeText = stream.size?.toLongOrNull()?.let { if (it > 0) "${it / 1048576} MB" else "" } ?: ""
                                 val parts = listOfNotNull(
@@ -318,14 +508,13 @@ internal object NetNaijaSite {
                                 )
                             }
 
-                            play.dash.orEmpty().forEach { stream ->
-                                val url = stream.url ?: return@forEach
-                                val dashHeaders = mapOf(
-                                    "Referer" to "$site/",
-                                    "Origin" to site,
-                                    "User-Agent" to NA_UA
-                                )
+                            playData.dash.orEmpty().forEach { stream ->
+                                val rawUrl = stream.url ?: return@forEach
+                                val url = policyUrl(stream) ?: rawUrl
+                                if (isDecoy(stream, url)) return@forEach
+                                val dashHeaders = streamHeaders(site, stream)
                                 if (!PlayNet.alive(url, ExtractorLinkType.DASH, headers = dashHeaders)) return@forEach
+                                if (emittedStreamId == null) emittedStreamId = stream.id
                                 val dashName = if (audioLabel.isBlank()) {
                                     "[NetNaija] - DASH"
                                 } else {
@@ -343,14 +532,18 @@ internal object NetNaijaSite {
                                 )
                             }
 
-                            play.hls.orEmpty().forEach { stream ->
-                                val url = stream.url ?: return@forEach
+                            playData.hls.orEmpty().forEach { stream ->
+                                val rawUrl = stream.url ?: return@forEach
+                                val url = policyUrl(stream) ?: rawUrl
+                                if (isDecoy(stream, url)) return@forEach
+                                if (emittedStreamId == null) emittedStreamId = stream.id
+                                val hlsHeaders = streamHeaders(site, stream)
                                 try {
                                     M3u8Helper.generateM3u8(
                                         "[NetNaija] - $audioLabel",
                                         url,
                                         "$site/",
-                                        headers = mapOf("User-Agent" to NA_UA)
+                                        headers = hlsHeaders
                                     ).forEach { hlsLink ->
                                         callback(
                                             newExtractorLink(
@@ -360,7 +553,7 @@ internal object NetNaijaSite {
                                                 hlsLink.type
                                             ) {
                                                 this.quality = hlsLink.quality
-                                                this.headers = mapOf("User-Agent" to NA_UA)
+                                                this.headers = hlsHeaders
                                             }
                                         )
                                     }
@@ -377,26 +570,25 @@ internal object NetNaijaSite {
                                             url,
                                             ExtractorLinkType.M3U8
                                         ) {
-                                            this.headers = mapOf("User-Agent" to NA_UA)
+                                            this.headers = hlsHeaders
                                         }
                                     )
                                 }
                             }
 
-                            val firstStreamId = play.streams?.firstOrNull { it.vipLocked != true }?.id
+                            val firstStreamId = emittedStreamId
                             if (firstStreamId != null) {
                                 try {
-                                    val capRes = app.get(
-                                        "$BFF/subject/caption",
-                                        params = mapOf(
-                                            "format" to "MP4",
-                                            "id" to firstStreamId,
-                                            "subjectId" to dubSubjectId,
-                                            "detailPath" to dubDetailPath
-                                        ),
-                                        headers = authHeaders(site),
-                                        timeout = 15L
-                                    ).text
+                                    val capUrl = "$BFF/subject/caption?format=MP4&id=$firstStreamId&subjectId=$dubSubjectId&detailPath=$dubDetailPath"
+                                    val capHeaders = mapOf(
+                                        "User-Agent" to NA_UA,
+                                        "Accept" to "application/json",
+                                        "Origin" to site,
+                                        "Referer" to "$site/videoPlayPage/$dubDetailPath",
+                                        "X-Source" to "webNetnaijaSite",
+                                        "X-Client-Info" to """{"timezone":"Asia/Kolkata"}"""
+                                    )
+                                    val capRes = rawGetText(capUrl, capHeaders)?.second ?: ""
                                     AppUtils.parseJson<NaCaptionResponse>(capRes).data?.captions?.forEach { cap ->
                                         if (!cap.url.isNullOrBlank()) {
                                             subtitleCallback(

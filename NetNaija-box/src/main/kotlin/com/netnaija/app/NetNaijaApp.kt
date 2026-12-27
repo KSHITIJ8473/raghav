@@ -71,12 +71,19 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         )
 
         val HOST_POOL = listOf(
+            "https://apig.inmoviebox.com",
+            "https://api.inmoviebox.com",
+            "https://apii.inmoviebox.com",
+            "https://api.aoneroom.com",
+            "https://api7.aoneroom.com",
             "https://api6.aoneroom.com",
             "https://api5.aoneroom.com",
             "https://api4.aoneroom.com",
             "https://api4sg.aoneroom.com",
             "https://api3.aoneroom.com"
         )
+
+        private val RETRY_STATUS = setOf(401, 403, 406, 407, 429, 441, 500, 502, 503, 504)
 
         const val PREF_SECTION_ORDER = "netnaija_app_section_order"
         const val PREF_SECTION_HIDDEN = "netnaija_app_section_hidden"
@@ -155,9 +162,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             return orderedSections(prefs).filter { it.first !in hiddenKeys }
         }
 
-        private const val TOKEN_BOOTSTRAP_URL =
-            "https://apig.inmoviebox.com/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
-
         private const val SECRET_DEFAULT_B64 = "NzZpUmwwN3MweFNOOWpxbUVXQXQ3OUVCSlp1bElRSXNWNjRGWnIyTw=="
         private const val SECRET_ALT_B64 = "WHFuMm5uTzQxL0w5Mm8xaXVYaFNMSFRiWHZZNFo1Wlo2Mm04bVNMQQ=="
 
@@ -183,7 +187,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         }
     }
 
-    override var mainUrl = sharedPref?.getString("netnaija_app_host", HOST_POOL[4]) ?: HOST_POOL[4]
+    override var mainUrl = sharedPref?.getString("netnaija_app_host", HOST_POOL[0]) ?: HOST_POOL[0]
     override var name = "NetNaija-box"
     override val hasMainPage = true
     override var lang = "en"
@@ -193,18 +197,18 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
     private val deviceId: String = generateDeviceId()
 
     private val modernUserAgent =
-        "com.community.mbox.in/50020130 (Linux; U; Android 14; en_IN; Pixel 8; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
+        "com.community.oneroom/52120160 (Linux; U; Android 14; en_IN; Pixel 8; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
     private fun generateClientBuild(): String {
         val num = String.format(java.util.Locale.ROOT, "%013d", System.currentTimeMillis())
-        val md5 = md5(("03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410" + num + "ormbox").toByteArray())
+        val md5 = md5(("03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410" + "ormbox" + num).toByteArray())
         return "$num.$md5"
     }
 
     private fun modernClientInfo(buildTag: String) =
-        "{\"package_name\":\"com.community.mbox.in\",\"version_name\":\"4.0.03.0920.03\",\"version_code\":50020130," +
-            "\"os\":\"android\",\"os_version\":\"14\",\"device_id\":\"$deviceId\",\"install_store\":\"official\"," +
-            "\"gaid\":\"1b2212c1-dadf-43c3-a0c8-bd6ce48ae22d\",\"brand\":\"Google\",\"model\":\"Pixel 8\"," +
-            "\"system_language\":\"en\",\"net\":\"NETWORK_WIFI\",\"region\":\"IN\",\"timezone\":\"Asia/Calcutta\",\"sp_code\":\"\",\"X-Client-Build\":\"$buildTag\"}"
+        "{\"device_id\":\"$deviceId\",\"os_version\":\"14\"," +
+            "\"gaid\":\"1b2212c1-dadf-43c3-a0c8-bd6ce48ae22d\"," +
+            "\"package_name\":\"com.community.oneroom\",\"version_code\":50020139," +
+            "\"X-Client-Build\":\"$buildTag\"}"
 
     private val PREF_TOKEN_KEY = "netnaija_app_bearer_token"
 
@@ -300,32 +304,34 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                 return saved!!
             }
         }
-        return try {
-            val ts = System.currentTimeMillis()
-            val xClientToken = generateXClientToken(ts)
-            val xTrSig = generateXTrSignature("GET", "application/json", "application/json", TOKEN_BOOTSTRAP_URL, null, false, ts)
-            val headers = mapOf(
-                "user-agent" to modernUserAgent,
-                "accept" to "application/json",
-                "content-type" to "application/json",
-                "connection" to "keep-alive",
-                "x-client-token" to xClientToken,
-                "x-tr-signature" to xTrSig,
-                "x-client-info" to modernClientInfo(generateClientBuild()),
-                "x-client-status" to "0"
-            )
-            val resp = app.get(TOKEN_BOOTSTRAP_URL, headers = headers)
-            val xUser = resp.headers["x-user"]
-            val token = xUser?.let { runCatching { JSONObject(it).optString("token") }.getOrNull() }
-            if (!token.isNullOrBlank()) {
-                saveToken(token)
-                token
-            } else {
-                bearerToken ?: ""
-            }
-        } catch (e: Exception) {
-            bearerToken ?: ""
+        // the api hands tokens to the anonymous app login, the old bootstrap
+        // only worked as a fallback
+        for (host in HOST_POOL) {
+            try {
+                val url = "$host/wefeed-mobile-bff/user-api/visitor-login"
+                val headers = buildAuthHeaders("POST", url, body = "{}", useToken = false)
+                val resp = app.post(
+                    url,
+                    headers = headers,
+                    requestBody = "{}".toRequestBody("application/json".toMediaType())
+                )
+                val token = mapper.readTree(resp.text)?.get("data")?.get("token")?.asText()
+                if (!token.isNullOrBlank()) {
+                    saveToken(token)
+                    return token
+                }
+            } catch (_: Exception) {}
         }
+        for (host in HOST_POOL) {
+            try {
+                val url = "$host/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
+                val headers = buildAuthHeaders("GET", url, useToken = false)
+                val resp = app.get(url, headers = headers)
+                persistTokenFromXUser(resp.headers["x-user"])
+                if (!bearerToken.isNullOrBlank()) return bearerToken!!
+            } catch (_: Exception) {}
+        }
+        return bearerToken ?: ""
     }
 
     private fun persistTokenFromXUser(xUserHeader: String?) {
@@ -366,6 +372,32 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             if (token.isNotBlank()) headers["Authorization"] = "Bearer $token"
         }
         return headers
+    }
+
+    private suspend fun pooledRequest(
+        pathAndQuery: String,
+        method: String,
+        body: String? = null
+    ): Pair<Int, String> {
+        val hosts = (listOf(mainUrl) + HOST_POOL).distinct()
+        var lastCode = -1
+        var lastBody = ""
+        for (host in hosts) {
+            try {
+                val url = "$host$pathAndQuery"
+                val headers = buildAuthHeaders(method, url, body = body)
+                val resp = if (body != null) {
+                    app.post(url, headers = headers, requestBody = body.toRequestBody("application/json".toMediaType()))
+                } else {
+                    app.get(url, headers = headers)
+                }
+                persistTokenFromXUser(resp.headers["x-user"])
+                lastCode = resp.code
+                lastBody = resp.text
+                if (resp.code == 200 || resp.code !in RETRY_STATUS) return resp.code to resp.text
+            } catch (_: Exception) {}
+        }
+        return lastCode to lastBody
     }
 
     private var webDomainCache: String? = null
@@ -469,6 +501,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         if (finalUrl.contains("b164fbfb4347792950bdfbfb563d39d9")) return true
         if (finalUrl.contains("80da52722ee7de7a4303290af6783424")) return true
         if (finalUrl.contains("macdn.aoneroom.com/other/")) return true
+        if (finalUrl.contains("/preview/")) return true
         val duration = stream.get("duration")?.asLong(0L) ?: 0L
         return duration in 1..299
     }
@@ -614,14 +647,6 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         }
 
         val isRanking = request.data.startsWith("r|")
-        val url = if (isRanking) {
-            val parts = request.data.split("|")
-            val tabId = parts.getOrNull(1) ?: "0"
-            val categoryType = parts.getOrNull(2) ?: return newHomePageResponse(emptyList())
-            "$mainUrl/wefeed-mobile-bff/tab/ranking-list?tabId=$tabId&categoryType=$categoryType&page=$page&perPage=20&restrictKid=$restrictKid"
-        } else {
-            "$mainUrl/wefeed-mobile-bff/subject-api/list"
-        }
 
         val data = request.data
         val channelId = data.substringBefore(";").split("|").getOrNull(1)
@@ -640,35 +665,20 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         val bodyJson = "{\"page\":$page,\"perPage\":20,\"channelId\":\"$channelId\"," +
             "\"classify\":\"$classify\",\"country\":\"$country\",\"year\":\"$year\"," +
             "\"genre\":\"$genre\",\"sort\":\"$sort\",\"restrictKid\":$restrictKid}"
-        val requestBody = bodyJson.toRequestBody("application/json".toMediaType())
-
-        var headers = if (isRanking) {
-            buildAuthHeaders("GET", url)
+        val (_, body) = if (isRanking) {
+            val parts = request.data.split("|")
+            val tabId = parts.getOrNull(1) ?: "0"
+            val categoryType = parts.getOrNull(2) ?: return newHomePageResponse(emptyList())
+            pooledRequest(
+                "/wefeed-mobile-bff/tab/ranking-list?tabId=$tabId&categoryType=$categoryType&page=$page&perPage=20&restrictKid=$restrictKid",
+                "GET"
+            )
         } else {
-            buildAuthHeaders("POST", url, "application/json", body = bodyJson)
-        }
-        var response = if (isRanking) {
-            app.get(url, headers = headers)
-        } else {
-            app.post(url, headers = headers, requestBody = requestBody)
-        }
-        if (response.code == 401 || response.code == 441) {
-            bearerToken = null
-            sharedPref?.edit()?.remove(PREF_TOKEN_KEY)?.apply()
-            headers = if (isRanking) {
-                buildAuthHeaders("GET", url)
-            } else {
-                buildAuthHeaders("POST", url, "application/json", body = bodyJson)
-            }
-            response = if (isRanking) {
-                app.get(url, headers = headers)
-            } else {
-                app.post(url, headers = headers, requestBody = requestBody)
-            }
+            pooledRequest("/wefeed-mobile-bff/subject-api/list", "POST", bodyJson)
         }
 
         return try {
-            val root = mapper.readTree(response.text)
+            val root = mapper.readTree(body)
 
             val items = root.get("data")?.get("items") ?: root.get("data")?.get("subjects")
                 ?: return newHomePageResponse(emptyList())
@@ -700,24 +710,13 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
         FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.contains("netnaija") }?.let { mainUrl = it }
-        val url = "$mainUrl/wefeed-mobile-bff/subject-api/search/v2"
         val restrictKid = if (!MainAPI.Companion.settingsForProvider.enableAdult) 1 else 0
         val bodyJson = "{\"page\": $page, \"perPage\": 20, \"keyword\": \"$query\", \"restrictKid\": $restrictKid}"
-        val requestBody = bodyJson.toRequestBody("application/json".toMediaType())
-
-        var headers = buildAuthHeaders("POST", url, "application/json", body = bodyJson)
-        var response = app.post(url, headers = headers, requestBody = requestBody)
-        if (response.code == 401 || response.code == 441) {
-            bearerToken = null
-            sharedPref?.edit()?.remove(PREF_TOKEN_KEY)?.apply()
-            headers = buildAuthHeaders("POST", url, "application/json", body = bodyJson)
-            response = app.post(url, headers = headers, requestBody = requestBody)
-        }
-        persistTokenFromXUser(response.headers["x-user"])
+        val (_, body) = pooledRequest("/wefeed-mobile-bff/subject-api/search/v2", "POST", bodyJson)
 
         val results = ArrayList<SearchResponse>()
         try {
-            val root = mapper.readTree(response.text)
+            val root = mapper.readTree(body)
             val groups = root.get("data")?.get("results")
             if (groups != null) {
                 for (group in groups) {
@@ -806,20 +805,10 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
     private suspend fun fetchRecommendations(subjectId: String): List<SearchResponse> {
         return try {
-            val recUrl = "$mainUrl/wefeed-mobile-bff/subject-api/detail-rec"
             val bodyJson = "{\"subjectId\":\"$subjectId\",\"page\":1,\"perPage\":20}"
-            val requestBody = bodyJson.toRequestBody("application/json".toMediaType())
-            var headers = buildAuthHeaders("POST", recUrl, "application/json", body = bodyJson)
-            var response = app.post(recUrl, headers = headers, requestBody = requestBody)
-            if (response.code == 401 || response.code == 441) {
-                bearerToken = null
-                sharedPref?.edit()?.remove(PREF_TOKEN_KEY)?.apply()
-                headers = buildAuthHeaders("POST", recUrl, "application/json", body = bodyJson)
-                response = app.post(recUrl, headers = headers, requestBody = requestBody)
-            }
-            persistTokenFromXUser(response.headers["x-user"])
-            if (response.code != 200) return emptyList()
-            val items = mapper.readTree(response.text).get("data")?.get("items") ?: return emptyList()
+            val (code, body) = pooledRequest("/wefeed-mobile-bff/subject-api/detail-rec", "POST", bodyJson)
+            if (code != 200) return emptyList()
+            val items = mapper.readTree(body).get("data")?.get("items") ?: return emptyList()
             if (!items.isArray) return emptyList()
             val out = ArrayList<SearchResponse>()
             for (item in items) {
@@ -888,19 +877,11 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             else -> urlBase
         }
         val finalUrl = "$mainUrl/wefeed-mobile-bff/subject-api/get?subjectId=$id"
-
-        var headers = buildAuthHeaders("GET", finalUrl)
-        var response = app.get(finalUrl, headers = headers)
-        if (response.code == 401 || response.code == 441) {
-            bearerToken = null
-            sharedPref?.edit()?.remove(PREF_TOKEN_KEY)?.apply()
-            headers = buildAuthHeaders("GET", finalUrl)
-            response = app.get(finalUrl, headers = headers)
+        val (code, body) = pooledRequest("/wefeed-mobile-bff/subject-api/get?subjectId=$id", "GET")
+        if (code != 200) {
+            throw ErrorLoadingException("Failed to load data: $body")
         }
-        if (response.code != 200) {
-            throw ErrorLoadingException("Failed to load data: ${response.text}")
-        }
-        val root = mapper.readTree(response.text)
+        val root = mapper.readTree(body)
         val data = root.get("data") ?: throw ErrorLoadingException("No data")
         if (isNsfwItem(data)) {
             throw ErrorLoadingException(
@@ -1025,11 +1006,9 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
             val episodeMap = LinkedHashMap<Int, LinkedHashSet<Int>>()
             for (subjectId in allSubjectIds) {
                 try {
-                    val seasonUrl = "$mainUrl/wefeed-mobile-bff/subject-api/season-info?subjectId=$subjectId"
-                    val seasonHeaders = buildAuthHeaders("GET", seasonUrl)
-                    val seasonResp = app.get(seasonUrl, headers = seasonHeaders)
-                    if (seasonResp.code != 200) continue
-                    val seasonRoot = mapper.readTree(seasonResp.text)
+                    val (seasonCode, seasonBody) = pooledRequest("/wefeed-mobile-bff/subject-api/season-info?subjectId=$subjectId", "GET")
+                    if (seasonCode != 200) continue
+                    val seasonRoot = mapper.readTree(seasonBody)
                     val seasons = seasonRoot.get("data")?.get("seasons") ?: continue
                     if (!seasons.isArray || seasons.size() == 0) continue
                     for (season in seasons) {
@@ -1189,30 +1168,38 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ) {
         try {
-            var playData: JsonNode? = null
-            for (path in listOf("play-info/v2", "play-info")) {
-                val playUrl = "$mainUrl/wefeed-mobile-bff/subject-api/$path?subjectId=$subjectId&se=$season&ep=$episode"
-                var playHeaders = buildAuthHeaders("GET", playUrl)
-                var response = app.get(playUrl, headers = playHeaders)
-                if (response.code == 401 || response.code == 441) {
-                    fetchAnonymousToken(forceRefresh = true)
-                    playHeaders = buildAuthHeaders("GET", playUrl)
-                    response = app.get(playUrl, headers = playHeaders)
+            var merged: MutableList<JsonNode> = mutableListOf()
+            for (attempt in 0..1) {
+                merged = mutableListOf()
+                for (path in listOf("play-info/v2", "play-info")) {
+                    val (code, text) = pooledRequest(
+                        "/wefeed-mobile-bff/subject-api/$path?subjectId=$subjectId&se=$season&ep=$episode",
+                        "GET"
+                    )
+                    if (code != 200) continue
+                    val data = try {
+                        mapper.readTree(text).get("data")
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    data.get("streams")?.forEach { node -> merged.add(node) }
                 }
-                if (response.code != 200) continue
-                val data = mapper.readTree(response.text).get("data") ?: continue
-                playData = data
-                break
+                // a trailer-only answer means the gate wants a new client build
+                val hasReal = merged.any { stream ->
+                    val raw = stream.get("url")?.asText().orEmpty()
+                    val fin = extractPolicyResource(stream.get("signCookie")?.asText()) ?: raw
+                    !isDecoyStream(stream, fin)
+                }
+                if (merged.isNotEmpty() && hasReal) break
             }
-            playData ?: return
-            val streams = playData.get("streams")
-            if (streams != null && streams.isArray && streams.size() > 0) {
 
-                val sortedStreams = streams.sortedByDescending { stream ->
+            if (merged.isNotEmpty()) {
+                val sortedStreams = merged.sortedByDescending { stream ->
                     val url = stream.get("url")?.asText() ?: ""
                     val format = stream.get("format")?.asText() ?: ""
                     if (format.equals("DASH", true) || url.contains(".mpd")) 1 else 0
                 }
+                var firstStreamId: String? = null
                 for (stream in sortedStreams) {
                     try {
                         val rawStreamUrl = stream.get("url")?.asText() ?: continue
@@ -1252,44 +1239,61 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                                 if (quality != null) this.quality = quality
                             }
                         )
-                        loadCaptions(streamId, language, subjectId, subtitleCallback)
-                        return
+                        if (firstStreamId == null) firstStreamId = streamId
                     } catch (e: Exception) {
                         continue
                     }
                 }
+                firstStreamId?.let { loadCaptions(it, language, subjectId, subtitleCallback) }
             }
 
-            val fallbackUrl = "$mainUrl/wefeed-mobile-bff/subject-api/get?subjectId=$subjectId"
-            val fallbackHeaders = buildAuthHeaders("GET", fallbackUrl)
-            val fallbackResponse = app.get(fallbackUrl, headers = fallbackHeaders)
-            if (fallbackResponse.code != 200) return
-            val fallbackRoot = mapper.readTree(fallbackResponse.text).get("data") ?: return
-            val detectors = fallbackRoot.get("resourceDetectors") ?: return
-            for (detector in detectors) {
-                try {
-                    val resolutionList = detector.get("resolutionList") ?: continue
-                    for (video in resolutionList) {
-                        val link = video.get("resourceLink")?.asText() ?: continue
-                        val resolution = video.get("resolution")?.asInt() ?: continue
-                        val se = video.get("se")?.asInt() ?: continue
-                        val ep = video.get("ep")?.asInt() ?: continue
-                        if (se != season || ep != episode) continue
-                        val audioTag = language.replace("dub", "Audio")
-                        val sourceName = "$name $audioTag"
-                        val displayName = "$name S${se}E${ep} ${resolution}p ($audioTag)"
-                        callback(
-                            com.lagradost.cloudstream3.utils.newExtractorLink(sourceName, displayName, link, ExtractorLinkType.VIDEO) {
-                                this.headers = mapOf(
-                                    "Referer" to "$mainUrl/",
-                                    "User-Agent" to modernUserAgent
-                                )
-                                this.quality = resolution
-                            }
-                        )
+            for (resourcePath in listOf("resource/v2", "resource")) {
+                val (code, text) = pooledRequest(
+                    "/wefeed-mobile-bff/subject-api/$resourcePath?subjectId=$subjectId&page=1&perPage=20&resolution=&all=0&pagerMode=0",
+                    "GET"
+                )
+                if (code != 200) continue
+                val list = try {
+                    mapper.readTree(text).get("data")?.get("list")
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                val sniffed = HashSet<String>()
+                for (video in list) {
+                    val sourceUrl = video.get("sourceUrl")?.asText()?.takeUnless { it.isBlank() } ?: continue
+                    val size = video.get("size")?.asLong(0) ?: 0L
+                    if (size in 1..10_000_000L) continue
+                    if (!sniffed.add(sourceUrl)) continue
+                    val encoded = sourceUrl.replace("%", "%25").replace(" ", "%20").replace("+", "%2B")
+                    val (scode, stext) = pooledRequest(
+                        "/wefeed-mobile-bff/sniff/config?linkUrl=$encoded&subjectId=$subjectId",
+                        "GET"
+                    )
+                    if (scode != 200) continue
+                    val sdata = try {
+                        mapper.readTree(stext).get("data")
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    val link = sdata.get("downloadUrl")?.asText()?.takeUnless { it.isBlank() }
+                        ?: sdata.get("resource")?.asText()?.takeUnless { it.isBlank() } ?: continue
+                    val ssize = sdata.get("size")?.asLong(0) ?: 0L
+                    if (ssize in 1..10_000_000L) continue
+                    val clean = link.substringBefore('?')
+                    if (!sniffed.add(clean)) continue
+                    val type = when {
+                        link.contains(".m3u8", true) -> ExtractorLinkType.M3U8
+                        link.contains(".mpd", true) -> ExtractorLinkType.DASH
+                        link.startsWith("magnet:") -> ExtractorLinkType.MAGNET
+                        link.substringAfterLast('.').equals("torrent", true) -> ExtractorLinkType.TORRENT
+                        else -> ExtractorLinkType.VIDEO
                     }
-                } catch (e: Exception) {
-                    continue
+                    callback(
+                        com.lagradost.cloudstream3.utils.newExtractorLink(name, name, link, type) {
+                            this.headers = mapOf("User-Agent" to modernUserAgent)
+                            this.quality = sdata.get("quality")?.asInt() ?: 0
+                        }
+                    )
                 }
             }
         } catch (_: Exception) {}
@@ -1425,18 +1429,8 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
         val passedDetailPath = parts.getOrNull(3)?.takeUnless { it.isBlank() }
         val passedDetailDomain = parts.getOrNull(4)?.takeUnless { it.isBlank() }
 
-        val subjectUrl = "$mainUrl/wefeed-mobile-bff/subject-api/get?subjectId=$originalSubjectId"
-        var subjectHeaders = buildAuthHeaders("GET", subjectUrl)
-        var subjectResponse = app.get(subjectUrl, headers = subjectHeaders)
-        if (subjectResponse.code == 401 || subjectResponse.code == 441) {
-            bearerToken = null
-            sharedPref?.edit()?.remove(PREF_TOKEN_KEY)?.apply()
-            subjectHeaders = buildAuthHeaders("GET", subjectUrl)
-            subjectResponse = app.get(subjectUrl, headers = subjectHeaders)
-        }
-        persistTokenFromXUser(subjectResponse.headers["x-user"])
-
-        val subjectData = mapper.readTree(subjectResponse.text).get("data")
+        val (_, subjectText) = pooledRequest("/wefeed-mobile-bff/subject-api/get?subjectId=$originalSubjectId", "GET")
+        val subjectData = mapper.readTree(subjectText).get("data")
         var mainDetailDomain: String? = passedDetailDomain
         var mainDetailPath: String? = passedDetailPath
         if (subjectData != null) {
@@ -1478,11 +1472,9 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                 var dubPath: String? = mainDetailPath
                 if (subjectId != originalSubjectId && currentDetailUrl.isNullOrBlank()) {
                     try {
-                        val dubUrl = "$mainUrl/wefeed-mobile-bff/subject-api/get?subjectId=$subjectId"
-                        val dubHeaders = buildAuthHeaders("GET", dubUrl)
-                        val dubResp = app.get(dubUrl, headers = dubHeaders)
-                        if (dubResp.code == 200) {
-                            val dubData = mapper.readTree(dubResp.text).get("data")
+                        val (dubCode, dubText) = pooledRequest("/wefeed-mobile-bff/subject-api/get?subjectId=$subjectId", "GET")
+                        if (dubCode == 200) {
+                            val dubData = mapper.readTree(dubText).get("data")
                             val detailUrl = dubData?.get("detailUrl")?.asText()
                             if (!detailUrl.isNullOrBlank()) {
                                 currentDetailUrl = detailUrl
@@ -1532,7 +1524,8 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
                         val webResp = rawGetText(playUrl, webHeaders) ?: continue
                         if (webResp.first != 200) continue
                         val webData = mapper.readTree(webResp.second).get("data") ?: continue
-                        val dashItems = webData.get("dash")
+                        val dashRaw = webData.get("dash")
+                        val dashItems = if (dashRaw != null && dashRaw.isObject) dashRaw.get("dashItems") ?: dashRaw else dashRaw
                         val streamItems = webData.get("streams")
                         val hlsItems = webData.get("hls")
                         fun hasReal(items: JsonNode?): Boolean {

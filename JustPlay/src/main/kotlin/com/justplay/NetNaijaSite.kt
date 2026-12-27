@@ -16,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 
@@ -277,6 +278,17 @@ internal object NetNaijaSite {
         return null
     }
 
+    private fun naStreamsFrom(arr: JSONArray?): List<NaStream> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            try {
+                arr.optJSONObject(i)?.let { AppUtils.parseJson<NaStream>(it.toString()) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
     private fun streamHeaders(site: String, stream: NaStream): Map<String, String> {
         val headers = mutableMapOf(
             "Referer" to "$site/",
@@ -441,6 +453,9 @@ internal object NetNaijaSite {
                             webDomains.add("https://mzfi.me")
                             webDomains.add("https://123moviesfree.club")
                             webDomains.add("https://movie-box.co")
+                            webDomains.add("https://movieboxonline.net")
+                            webDomains.add("https://netnaija.film")
+                            webDomains.add("https://movieboxhd.net")
                             webDomains.forEach { domain ->
                                 val clean = domain.trimEnd('/')
                                 playRoutes.add(
@@ -461,23 +476,85 @@ internal object NetNaijaSite {
                             var play: NaPlayData? = null
                             for ((routeUrl, routeHeaders) in playRoutes) {
                                 val text = rawGetText(routeUrl, routeHeaders)?.second ?: continue
+                                val root = try {
+                                    JSONObject(text).optJSONObject("data")
+                                } catch (_: Exception) {
+                                    null
+                                } ?: continue
+                                val dashItems = naStreamsFrom(root.optJSONArray("dash"))
+                                    .ifEmpty { naStreamsFrom(root.optJSONObject("dash")?.optJSONArray("dashItems")) }
                                 val parsed = try {
                                     AppUtils.parseJson<NaPlayResponse>(text).data
                                 } catch (_: Exception) {
                                     null
-                                } ?: continue
-                                val hasReal = listOf(parsed.streams, parsed.dash, parsed.hls).any { list ->
+                                }
+                                val streams = parsed?.streams ?: naStreamsFrom(root.optJSONArray("streams"))
+                                val hls = parsed?.hls ?: naStreamsFrom(root.optJSONArray("hls"))
+                                val hasReal = listOf(streams, dashItems, hls).any { list ->
                                     list.orEmpty().any { stream ->
                                         val rawUrl = stream.url?.takeUnless { it.isBlank() }
                                         rawUrl != null && stream.vipLocked != true && !isDecoy(stream, policyUrl(stream) ?: rawUrl)
                                     }
                                 }
                                 if (hasReal) {
-                                    play = parsed
+                                    play = NaPlayData(streams = streams, hls = hls, dash = dashItems)
                                     break
                                 }
                             }
-                            val playData = play ?: return@async
+                            if (play == null) {
+                                val dlUrl = "$BFF/subject/download?subjectId=$dubSubjectId&se=${res.season ?: 0}&ep=${res.episode ?: 0}&detailPath=$dubDetailPath"
+                                val dlHeaders = mapOf(
+                                    "User-Agent" to NA_UA,
+                                    "Accept" to "application/json",
+                                    "Origin" to site,
+                                    "Referer" to "$site/videoPlayPage/$dubDetailPath",
+                                    "X-Source" to "webNetnaijaSite",
+                                    "X-Client-Info" to """{"timezone":"Asia/Kolkata"}"""
+                                )
+                                val dlText = rawGetText(dlUrl, dlHeaders)?.second
+                                val downloads = dlText?.let {
+                                    try {
+                                        val arr = JSONObject(it).optJSONObject("data")?.optJSONArray("downloads")
+                                        (0 until (arr?.length() ?: 0)).mapNotNull { i -> arr?.optJSONObject(i) }
+                                    } catch (_: Exception) {
+                                        emptyList()
+                                    }
+                                }.orEmpty()
+                                downloads.forEach { node ->
+                                    val stream = try {
+                                        AppUtils.parseJson<NaStream>(node.toString())
+                                    } catch (_: Exception) {
+                                        null
+                                    } ?: return@forEach
+                                    val rawUrl = stream.url ?: return@forEach
+                                    val url = policyUrl(stream) ?: rawUrl
+                                    if (isDecoy(stream, url)) return@forEach
+                                    val headers = streamHeaders(site, stream)
+                                    if (!PlayNet.alive(url, ExtractorLinkType.VIDEO, headers = headers)) return@forEach
+                                    val resolution = node.optString("resolution").ifBlank { node.optString("resolutions") }
+                                    val sizeBytes = node.optString("size").toLongOrNull() ?: 0L
+                                    val sizeText = if (sizeBytes > 0) "${sizeBytes / 1048576} MB" else ""
+                                    val quality = node.optString("resolutions").ifBlank { resolution }.split(",").firstOrNull()?.trim()?.toIntOrNull() ?: Qualities.Unknown.value
+                                    val parts = listOfNotNull(
+                                        audioLabel.takeIf { it.isNotBlank() },
+                                        resolution.takeIf { it.isNotBlank() }?.let { r -> "${r}p" },
+                                        sizeText.takeIf { it.isNotBlank() }
+                                    )
+                                    callback(
+                                        newExtractorLink(
+                                            "[NetNaija]",
+                                            "[NetNaija] - " + parts.joinToString(" · "),
+                                            url,
+                                            ExtractorLinkType.VIDEO
+                                        ) {
+                                            this.quality = quality
+                                            this.headers = headers
+                                        }
+                                    )
+                                }
+                                return@async
+                            }
+                            val playData = play
                             var emittedStreamId: String? = null
 
                             playData.streams.orEmpty().filter { it.vipLocked != true }.forEach { stream ->

@@ -23,6 +23,11 @@ class NetNaijaAppSettingsFragment(
 ) : DialogFragment() {
 
     private val HOST_POOL = listOf(
+        "https://apig.inmoviebox.com",
+        "https://api.inmoviebox.com",
+        "https://apii.inmoviebox.com",
+        "https://api.aoneroom.com",
+        "https://api7.aoneroom.com",
         "https://api6.aoneroom.com",
         "https://api5.aoneroom.com",
         "https://api4.aoneroom.com",
@@ -88,7 +93,7 @@ class NetNaijaAppSettingsFragment(
         saveIcon.setImageDrawable(drawable("save_icon"))
 
         val hostNames = HOST_POOL.map { it.removePrefix("https://") }.toTypedArray()
-        var currentHostIndex = max(HOST_POOL.indexOf(sharedPref.getString("netnaija_app_host", HOST_POOL[4])), 0)
+        var currentHostIndex = max(HOST_POOL.indexOf(sharedPref.getString("netnaija_app_host", HOST_POOL[0])), 0)
         hostSubtitle.text = "Current: ${hostNames[currentHostIndex]}"
 
         val known = NetNaijaAppSources.knownSources()

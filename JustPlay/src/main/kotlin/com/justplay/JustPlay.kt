@@ -612,7 +612,7 @@ class JustPlay : MainAPI() {
         }
 
         val guardedCallback: (ExtractorLink) -> Unit = label@{ link ->
-            val treatAsDownload = PlaySourceFilter.isDownloadOnlyName(link.name)
+            val treatAsDownload = PlaySourceFilter.isDownloadOnlyName(link.name, link.source)
             val allowed = if (treatAsDownload) dlOnly else streamOnly
             if (!allowed) return@label
             if (!seenUrls.add(link.url)) return@label

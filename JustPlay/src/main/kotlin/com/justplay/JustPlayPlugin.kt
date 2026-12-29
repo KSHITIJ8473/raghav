@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.plugins.Plugin
 class JustPlayPlugin : Plugin() {
     override fun load(context: Context) {
         LiveSports.context = context
+        VidfastSite.context = context
         registerMainAPI(JustPlay())
         registerExtractorAPI(PlayHubCloud())
         registerExtractorAPI(PlayVCloud())

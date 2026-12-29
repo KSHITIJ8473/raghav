@@ -75,7 +75,7 @@ class JustPlay : MainAPI() {
 
         private const val SITE_BUDGET_MS = 90_000L
 
-        private const val FIRST_RELEASE_MS = 2_500L
+        private const val FIRST_RELEASE_MS = 1_000L
         private const val RELEASE_BEAT_MS = 1_000L
 
         private fun widenClient() {
@@ -96,6 +96,7 @@ class JustPlay : MainAPI() {
 
         val sites = listOf(
             SiteRow("netnaija", "NetNaija", "Direct mp4 streams"),
+            SiteRow("vidfast", "VidFast", "vRapid and vBlaze servers"),
             SiteRow("vegamovies", "VegaMovies", "Dual audio movies and series"),
             SiteRow("hdhub4u", "HDHub4u", "Movies and series"),
             SiteRow("4khdhub", "4KHDHub", "UHD movies and packs"),
@@ -148,9 +149,9 @@ class JustPlay : MainAPI() {
         }
 
         fun siteConcurrency(): Int = try {
-            (CloudStreamApp.getKey<Int>(KEY_CONCURRENCY) ?: 15).coerceIn(6, 40)
+            (CloudStreamApp.getKey<Int>(KEY_CONCURRENCY) ?: 20).coerceIn(6, 40)
         } catch (_: Exception) {
-            15
+            20
         }
 
         fun setConcurrency(value: Int) {
@@ -572,6 +573,7 @@ class JustPlay : MainAPI() {
         val allSites = listOf(
             SiteEntry("cno") { r, s, c -> CnoSite.invoke(r, s, c) },
             SiteEntry("netnaija") { r, s, c -> NetNaijaSite.invoke(r, s, c) },
+            SiteEntry("vidfast") { r, s, c -> VidfastSite.invoke(r, s, c) },
             SiteEntry("vegamovies") { r, s, c -> VegaMoviesSite.invoke(r, s, c) },
             SiteEntry("hdhub4u") { r, s, c -> HdHub4uSite.invoke(r, s, c) },
             SiteEntry("4khdhub") { r, s, c -> FourKhdHubSite.invoke(r, s, c) },

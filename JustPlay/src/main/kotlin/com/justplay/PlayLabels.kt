@@ -12,6 +12,7 @@ internal object PlayLabels {
         "moviesdrive" to "MoviesDrive",
         "hindmoviez" to "HindMoviez",
         "netnaija" to "NetNaija",
+        "vidfast" to "VidFast",
         "netmirror_nf" to "NetMirror Netflix",
         "netmirror_hs" to "NetMirror Hotstar",
         "netmirror_pv" to "NetMirror Prime Video",

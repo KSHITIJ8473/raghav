@@ -71,7 +71,7 @@ object AniLightApi {
         )
         for ((url, body) in attempts) {
             try {
-                val res = app.post(url, headers = browserHeaders(), json = body, timeout = 15L)
+                val res = app.post(url, headers = browserHeaders(), json = body, timeout = 8L)
                 if (!res.isSuccessful) continue
                 val parsed = parseJson<SessionResponse>(res.text)
                 val token = parsed.sessionToken?.takeIf { it.isNotBlank() } ?: continue
@@ -85,13 +85,10 @@ object AniLightApi {
         return sessionToken
     }
 
-    suspend fun sources(id: Int, slug: String?, episode: Int, language: String, backup: Boolean): SourcesResponse? {
-        val tail = if (backup) "&backup=true" else ""
-        val slugUrl = slug?.takeIf { it.isNotBlank() }?.let { "$api/sources?slug=$it&episode=$episode&language=$language$tail" }
-        val idUrl = "$api/sources?id=$id&episode=$episode&language=$language$tail"
-        val bySlug = slugUrl?.let { fetchSources(it) }
-        if (!bySlug?.sources.isNullOrEmpty()) return bySlug
-        return fetchSources(idUrl)
+    suspend fun sources(id: Int, episode: Int, language: String, backup: Boolean): SourcesResponse? {
+        val url = "$api/sources?id=$id&episode=$episode&language=$language" +
+            if (backup) "&backup=true" else ""
+        return fetchSources(url)
     }
 
     private suspend fun fetchSources(url: String): SourcesResponse? {
@@ -101,7 +98,7 @@ object AniLightApi {
                 val res = app.get(
                     url,
                     headers = browserHeaders() + mapOf("x-source-session" to token),
-                    timeout = 20L
+                    timeout = 12L
                 )
                 if (res.code == 401 || res.code == 403) {
                     if (attempt == 0) continue
@@ -125,7 +122,7 @@ object AniLightApi {
 
     suspend fun hlsMaster(url: String): Pair<String, Int?>? {
         return try {
-            val res = app.get(url, headers = browserHeaders(), timeout = 20L)
+            val res = app.get(url, headers = browserHeaders(), timeout = 12L)
             if (!res.isSuccessful) return null
             val body = res.text
             if (!body.startsWith("#EXTM3U")) return null

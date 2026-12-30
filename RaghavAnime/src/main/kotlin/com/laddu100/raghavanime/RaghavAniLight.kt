@@ -178,7 +178,7 @@ class RaghavAniLight : MainAPI() {
         val seenLinks = mutableSetOf<String>()
         var emitted = false
 
-        val own = RaghavAniLightApi.sources(animeId, ref.slug, episode, language, backup = false)
+        val own = RaghavAniLightApi.sources(animeId, episode, language, backup = false)
         val ownProxies = own?.streamProxies
         own?.sources.orEmpty().forEach { entry ->
             val token = entry.tokens().firstOrNull() ?: return@forEach
@@ -204,7 +204,7 @@ class RaghavAniLight : MainAPI() {
         }
         own?.tracks.orEmpty().let { emitSubtitles(it, seenSubs, subtitleCallback) }
 
-        val backup = RaghavAniLightApi.sources(animeId, ref.slug, episode, language, backup = true)
+        val backup = RaghavAniLightApi.sources(animeId, episode, language, backup = true)
         val backupProxies = backup?.streamProxies
         backup?.sources.orEmpty().forEach { entry ->
             val tokens = entry.tokens()
@@ -404,7 +404,7 @@ internal object RaghavAniLightApi {
         )
         for ((url, body) in attempts) {
             try {
-                val res = app.post(url, headers = browserHeaders(), json = body, timeout = 15L)
+                val res = app.post(url, headers = browserHeaders(), json = body, timeout = 8L)
                 if (!res.isSuccessful) continue
                 val parsed = parseJson<AniLightSession>(res.text)
                 val token = parsed.sessionToken?.takeIf { it.isNotBlank() } ?: continue
@@ -418,13 +418,10 @@ internal object RaghavAniLightApi {
         return sessionToken
     }
 
-    suspend fun sources(id: Int, slug: String?, episode: Int, language: String, backup: Boolean): AniLightSources? {
-        val tail = if (backup) "&backup=true" else ""
-        val slugUrl = slug?.takeIf { it.isNotBlank() }?.let { "$api/sources?slug=$it&episode=$episode&language=$language$tail" }
-        val idUrl = "$api/sources?id=$id&episode=$episode&language=$language$tail"
-        val bySlug = slugUrl?.let { fetchSources(it) }
-        if (!bySlug?.sources.isNullOrEmpty()) return bySlug
-        return fetchSources(idUrl)
+    suspend fun sources(id: Int, episode: Int, language: String, backup: Boolean): AniLightSources? {
+        val url = "$api/sources?id=$id&episode=$episode&language=$language" +
+            if (backup) "&backup=true" else ""
+        return fetchSources(url)
     }
 
     private suspend fun fetchSources(url: String): AniLightSources? {
@@ -434,7 +431,7 @@ internal object RaghavAniLightApi {
                 val res = app.get(
                     url,
                     headers = browserHeaders() + mapOf("x-source-session" to token),
-                    timeout = 20L
+                    timeout = 12L
                 )
                 if (res.code == 401 || res.code == 403) {
                     if (attempt == 0) continue
@@ -458,7 +455,7 @@ internal object RaghavAniLightApi {
 
     suspend fun hlsMaster(url: String): Pair<String, String>? {
         return try {
-            val res = app.get(url, headers = browserHeaders(), timeout = 20L)
+            val res = app.get(url, headers = browserHeaders(), timeout = 12L)
             if (!res.isSuccessful) return null
             val body = res.text
             if (!body.startsWith("#EXTM3U")) return null

@@ -259,7 +259,7 @@ class AniLightProvider : MainAPI() {
         val seenLinks = mutableSetOf<String>()
         var emitted = false
 
-        val own = AniLightApi.sources(animeId, ref.slug, episode, language, backup = false)
+        val own = AniLightApi.sources(animeId, episode, language, backup = false)
         val ownProxies = own?.streamProxies
         own?.sources.orEmpty().forEach { entry ->
             val token = entry.tokens().firstOrNull() ?: return@forEach
@@ -285,7 +285,7 @@ class AniLightProvider : MainAPI() {
         }
         own?.tracks.orEmpty().let { emitSubtitles(it, seenSubs, subtitleCallback) }
 
-        val backup = AniLightApi.sources(animeId, ref.slug, episode, language, backup = true)
+        val backup = AniLightApi.sources(animeId, episode, language, backup = true)
         val backupProxies = backup?.streamProxies
         backup?.sources.orEmpty().forEach { entry ->
             val tokens = entry.tokens()

@@ -152,7 +152,7 @@ class KdesaProvider : MainAPI() {
     )
 
     private suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("kdesa")?.takeIf { it.contains("7movies") }?.let {
+        FirebaseDomainHelper.getDomain("kdesa")?.takeIf { it.startsWith("http") }?.let {
             mainUrl = it.trimEnd('/')
         }
     }

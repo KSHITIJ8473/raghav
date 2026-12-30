@@ -116,7 +116,7 @@ class Nepu : MainAPI() {
     }
 
     private suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("nepu")?.takeIf { it.contains("nepu") }?.let { mainUrl = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("nepu")?.takeIf { it.startsWith("http") }?.let { mainUrl = it.trimEnd('/') }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {

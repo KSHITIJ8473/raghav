@@ -578,7 +578,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         DonationManager.checkAndShow()
-        FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.contains("netnaija") }?.let { mainUrl = it }
+        FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.startsWith("http") }?.let { mainUrl = it }
         val restrictKid = if (!MainAPI.Companion.settingsForProvider.enableAdult) 1 else 0
 
         if (request.data.startsWith("live|")) {
@@ -709,7 +709,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
-        FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.contains("netnaija") }?.let { mainUrl = it }
+        FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.startsWith("http") }?.let { mainUrl = it }
         val restrictKid = if (!MainAPI.Companion.settingsForProvider.enableAdult) 1 else 0
         val bodyJson = "{\"page\": $page, \"perPage\": 20, \"keyword\": \"$query\", \"restrictKid\": $restrictKid}"
         val (_, body) = pooledRequest("/wefeed-mobile-bff/subject-api/search/v2", "POST", bodyJson)
@@ -835,7 +835,7 @@ class NetNaijaApp(private val sharedPref: SharedPreferences?) : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.contains("netnaija") }?.let { mainUrl = it }
+        FirebaseDomainHelper.getDomain("netnaijabox")?.takeIf { it.startsWith("http") }?.let { mainUrl = it }
         val normalizedUrl = when {
             url.contains("/sport_match:") -> "sport_match:" + url.substringAfter("/sport_match:")
             url.contains("/sport_video:") -> "sport_video:" + url.substringAfter("/sport_video:")

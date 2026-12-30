@@ -145,7 +145,7 @@ class AnimeTHProvider : MainAPI() {
     )
 
     private suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("animeth")?.takeIf { it.contains("anime-th") }?.let { mainUrl = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("animeth")?.takeIf { it.startsWith("http") }?.let { mainUrl = it.trimEnd('/') }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {

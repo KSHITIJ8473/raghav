@@ -113,7 +113,7 @@ object ToonixApi {
         private set
 
     suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("toonix")?.takeIf { it.contains("toonix") }?.let { BASE = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("toonix")?.takeIf { it.startsWith("http") }?.let { BASE = it.trimEnd('/') }
     }
 
     private val mapper = ObjectMapper()

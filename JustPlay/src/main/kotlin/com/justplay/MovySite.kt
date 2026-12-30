@@ -192,7 +192,7 @@ internal object MovySite {
             FirebaseDomainHelper.getDomain("justplay_movy"),
             FirebaseDomainHelper.getDomain("movy")
         )
-        candidates.firstOrNull { it?.startsWith("https://") == true && !it.startsWith("https://www.movy.sx") }
+        candidates.firstOrNull { it?.startsWith("http") == true && !it.contains("movy.sx") }
             ?.let { mainUrl = it.trimEnd('/') }
     }
 

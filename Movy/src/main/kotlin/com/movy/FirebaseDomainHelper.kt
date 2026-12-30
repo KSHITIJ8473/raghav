@@ -17,9 +17,16 @@ object FirebaseDomainHelper {
     @Volatile
     private var lastLoadTime: Long = 0L
 
+    @Volatile
+    private var everLoadedSuccessfully: Boolean = false
+
+    @Volatile
+    private var lastFailTime: Long = 0L
+
     private suspend fun load(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && lastLoadTime > 0L && now - lastLoadTime < CACHE_TTL_MS) return
+        if (!force && everLoadedSuccessfully && now - lastLoadTime < CACHE_TTL_MS) return
+        if (!force && !everLoadedSuccessfully && lastFailTime > 0L && now - lastFailTime < 30_000L) return
         for (url in URLS) {
             try {
                 val parsed = parseJson<Map<String, String>>(app.get(url, timeout = 5L).text)
@@ -28,11 +35,12 @@ object FirebaseDomainHelper {
                 if (cleaned.isEmpty()) continue
                 domains = cleaned
                 lastLoadTime = now
+                everLoadedSuccessfully = true
                 return
             } catch (_: Exception) {
             }
         }
-        lastLoadTime = now
+        lastFailTime = now
     }
 
     suspend fun getDomain(key: String): String? {
@@ -42,5 +50,6 @@ object FirebaseDomainHelper {
 
     fun invalidate() {
         lastLoadTime = 0L
+        lastFailTime = 0L
     }
 }

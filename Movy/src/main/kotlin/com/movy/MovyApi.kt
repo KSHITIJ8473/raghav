@@ -15,7 +15,7 @@ object MovyApi {
 
     suspend fun refreshDomain() {
         FirebaseDomainHelper.getDomain("movy")
-            ?.takeIf { it.startsWith("https://") }
+            ?.takeIf { it.startsWith("http") }
             ?.let { MAIN_URL = it.trimEnd('/') }
     }
 

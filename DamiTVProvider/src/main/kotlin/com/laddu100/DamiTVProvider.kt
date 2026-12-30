@@ -784,7 +784,7 @@ class DamiTVProvider : MainAPI() {
     }
 
     private suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("damitv")?.takeIf { it.contains("damitv") }?.let { mainUrl = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("damitv")?.takeIf { it.startsWith("http") }?.let { mainUrl = it.trimEnd('/') }
     }
 
     override suspend fun getMainPage(

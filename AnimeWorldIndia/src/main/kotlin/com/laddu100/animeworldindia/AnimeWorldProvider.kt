@@ -28,7 +28,7 @@ class AnimeWorldProvider : MainAPI() {
     )
 
     private suspend fun loadFirebaseUrl() {
-        FirebaseDomainHelper.getDomain("animeworldindia")?.takeIf { it.contains("animeworld") }?.let { mainUrl = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("animeworldindia")?.takeIf { it.startsWith("http") }?.let { mainUrl = it.trimEnd('/') }
     }
 
     override val mainPage = mainPageOf(

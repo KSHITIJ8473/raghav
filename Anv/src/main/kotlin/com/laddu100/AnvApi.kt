@@ -177,7 +177,7 @@ internal object AnvApi {
     var BASE = "https://anv.to"
 
     suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("anv")?.takeIf { it.contains("anv") }?.let { BASE = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("anv")?.takeIf { it.startsWith("http") }?.let { BASE = it.trimEnd('/') }
     }
 
     private val regionKeywords = listOf(

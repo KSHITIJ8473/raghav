@@ -27,7 +27,7 @@ object EsFeeds {
     private const val BIGGBOSS = "https://biggbossstreamx.livenoww.workers.dev/playlist.m3u"
 
     suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("elitestreams")?.takeIf { it.contains("premiumplugx") }?.let { BASE = it.trimEnd('/') }
+        FirebaseDomainHelper.getDomain("elitestreams")?.takeIf { it.startsWith("http") }?.let { BASE = it.trimEnd('/') }
     }
 
     private const val CACHE_TTL = 5 * 60 * 1000L

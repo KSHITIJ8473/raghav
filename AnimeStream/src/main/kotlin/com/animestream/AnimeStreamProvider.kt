@@ -49,7 +49,7 @@ class AnimeStreamProvider : MainAPI() {
     )
 
     private suspend fun refreshDomain() {
-        FirebaseDomainHelper.getDomain("animestream")?.takeIf { it.contains("uniquestream") }?.let {
+        FirebaseDomainHelper.getDomain("animestream")?.takeIf { it.startsWith("http") }?.let {
             mainUrl = it.trimEnd('/')
         }
     }

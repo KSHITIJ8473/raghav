@@ -2,11 +2,8 @@ package com.movy
 
 import java.util.Base64
 
-// payload is base64url starting with "mvm1", then json XORed with a
-// keystream derived from the seed and the tmdb media id
 object MovyCrypto {
 
-    // 0x9e3779b9 written as its int32 form, the hex literal would be a long
     private const val GOLDEN = -1640531527
     private const val MAGIC_M = 109
     private const val MAGIC_V = 118
@@ -28,11 +25,9 @@ object MovyCrypto {
         return (value shl s) or (value ushr (32 - s))
     }
 
-    // js computes this on a >>> 0 value
     private fun mod61(value: Int): Int = ((value.toLong() and 0xFFFFFFFFL) % 61L).toInt()
 
     private fun fnv1aMixed(text: String): Int {
-        // 0x811c9dc5 also overflows int, same trick as GOLDEN
         var hash = -2128831035
         for (ch in text) {
             hash = hash xor ch.code
@@ -41,7 +36,6 @@ object MovyCrypto {
         return fmix(hash)
     }
 
-    // js ToUint32 applied to the media id string before it enters the mix
     private fun toUint32(text: String): Int {
         val parsed = text.trim().toDoubleOrNull() ?: return 0
         if (parsed.isNaN() || parsed.isInfinite()) return 0
@@ -103,7 +97,6 @@ object MovyCrypto {
         return Base64.getDecoder().decode(text)
     }
 
-    // null means the marker did not match, i.e. the seed was wrong
     fun decrypt(payload: String, seed: String, mediaId: String): String? {
         return try {
             val raw = decodeBase64Url(payload)

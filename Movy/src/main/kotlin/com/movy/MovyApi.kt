@@ -19,7 +19,14 @@ object MovyApi {
             ?.let { MAIN_URL = it.trimEnd('/') }
     }
 
-    val REFERER get() = "$MAIN_URL/"
+    val ORIGIN: String
+        get() {
+            val scheme = MAIN_URL.substringBefore("://")
+            val host = MAIN_URL.substringAfter("://").substringBefore('/')
+            return if (host.startsWith("www.")) "$scheme://$host" else "$scheme://www.$host"
+        }
+
+    val REFERER get() = "$ORIGIN/"
     private const val TMDB_BASE = "https://db.wecollege.net/3"
     private const val STREAM_BASE = "https://api.wecollege.net"
     private const val IMAGE_BASE = "https://image.tmdb.org/t/p"
@@ -27,21 +34,19 @@ object MovyApi {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
 
-    // the api rejects seed requests without an Accept-Language header
     val baseHeaders get() = mapOf(
         "User-Agent" to USER_AGENT,
         "Accept" to "*/*",
         "Accept-Language" to "en-US,en;q=0.8",
         "Referer" to REFERER,
-        "Origin" to MAIN_URL,
+        "Origin" to ORIGIN,
     )
 
-    // the cdn fronts check the site referer on playback requests
     val playHeaders get() = mapOf(
         "User-Agent" to USER_AGENT,
         "Accept-Language" to "en-US,en;q=0.8",
         "Referer" to REFERER,
-        "Origin" to MAIN_URL,
+        "Origin" to ORIGIN,
     )
 
     class City(val slug: String, val display: String, val langNote: String? = null)
@@ -143,16 +148,16 @@ object MovyApi {
         }
     }
 
-    // seeds live for roughly 30 seconds and the nodes behind cloudflare often
-    // disagree about which one is current; the api rate limits hard so pace it
     class SeedPool(private val mediaId: String) {
         @Volatile private var seed: String? = null
-        private var expiresAt = 0L
+        @Volatile private var expiresAt = 0L
         private var lastFetchAt = 0L
+        @Volatile private var nextAllowedAt = 0L
         private val mutex = kotlinx.coroutines.sync.Mutex()
 
         fun drop() {
             seed = null
+            expiresAt = 0L
         }
 
         suspend fun current(): String? {
@@ -160,6 +165,7 @@ object MovyApi {
             try {
                 val now = System.currentTimeMillis()
                 if (seed != null && now < expiresAt) return seed
+                if (now < nextAllowedAt) return null
                 return fetchPaced()
             } finally {
                 mutex.unlock()
@@ -167,11 +173,10 @@ object MovyApi {
         }
 
         private suspend fun fetchPaced(): String? {
-            var fourTwenties = 0
+            var failures = 0
             while (true) {
-                val now = System.currentTimeMillis()
-                val wait = lastFetchAt + 1000L - now
-                if (wait > 0) delay(wait)
+                val paceWait = lastFetchAt + 1000L - System.currentTimeMillis()
+                if (paceWait > 0) delay(paceWait)
                 val res = try {
                     app.get(
                         "$STREAM_BASE/seed?mediaId=$mediaId",
@@ -180,8 +185,15 @@ object MovyApi {
                     )
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
-                    Log.e(TAG, "seed fetch: ${e.message}")
-                    return null
+                    lastFetchAt = System.currentTimeMillis()
+                    failures++
+                    if (failures >= 3) {
+                        nextAllowedAt = System.currentTimeMillis() + 3000L
+                        Log.e(TAG, "seed fetch: ${e.message}")
+                        return null
+                    }
+                    delay(500L * failures)
+                    continue
                 }
                 lastFetchAt = System.currentTimeMillis()
                 when {
@@ -192,16 +204,28 @@ object MovyApi {
                             Log.e(TAG, "seed parse: ${e.message}")
                             null
                         }
-                        val fresh = reply?.seed?.takeIf { it.isNotBlank() } ?: return null
+                        val fresh = reply?.seed?.takeIf { it.isNotBlank() }
+                        if (fresh.isNullOrBlank()) {
+                            nextAllowedAt = lastFetchAt + 3000L
+                            return null
+                        }
                         seed = fresh
-                        expiresAt = lastFetchAt - 5000L + (reply.ttlMs ?: 30000L)
+                        val ttl = reply.ttlMs ?: 30000L
+                        expiresAt = if (ttl > 3_600_000L) ttl - 5000L else lastFetchAt - 5000L + ttl
+                        nextAllowedAt = 0L
                         return fresh
                     }
-                    res.code == 429 && fourTwenties < 1 -> {
-                        fourTwenties++
-                        delay(2500)
+                    res.code == 429 || res.code == 403 -> {
+                        failures++
+                        if (failures >= 4) {
+                            nextAllowedAt = System.currentTimeMillis() + 8000L
+                            Log.e(TAG, "seed http ${res.code}")
+                            return null
+                        }
+                        delay(1000L shl (failures - 1))
                     }
                     else -> {
+                        nextAllowedAt = System.currentTimeMillis() + 3000L
                         Log.e(TAG, "seed http ${res.code}")
                         return null
                     }
@@ -209,6 +233,10 @@ object MovyApi {
             }
         }
     }
+
+    private val seedPools = java.util.concurrent.ConcurrentHashMap<String, SeedPool>()
+
+    fun poolFor(mediaId: String): SeedPool = seedPools.computeIfAbsent(mediaId) { SeedPool(it) }
 
     class SourcesRequest(
         val mediaType: String,
@@ -222,8 +250,6 @@ object MovyApi {
         val originalTitle: String? = null,
     )
 
-    // the site double encodes the title (their http client encodes an already
-    // encoded value) and the extractors expect the leftover percent escaping
     private fun titleOnWire(title: String): String {
         val once = java.net.URLEncoder.encode(title, "UTF-8").replace("+", "%20")
         return once.replace("%", "%25")
@@ -246,7 +272,6 @@ object MovyApi {
         if (city.slug == "berlin" && !request.germanTitle.isNullOrBlank()) {
             parts.append("&altTitle=").append(titleOnWire(request.germanTitle))
         }
-        // nashville and chicago match on the original title when it differs
         if ((city.slug == "nashville" || city.slug == "chicago") &&
             !request.originalTitle.isNullOrBlank() && request.originalTitle != request.title
         ) {
@@ -256,18 +281,15 @@ object MovyApi {
         return "$STREAM_BASE/${city.slug}/sources?$parts"
     }
 
-    // a 401 means the node knows a different seed so retry before pulling a new
-    // one, a 429 cools down, one transport retry covers slow extractors
     suspend fun citySources(
         city: City,
         request: SourcesRequest,
         pool: SeedPool,
     ): MovySourcesReply? {
         var transportRetries = 1
-        var staleSeedStrikes = 0
         var coolDowns = 0
         var serverRetries = 0
-        for (attempt in 0 until 6) {
+        for (attempt in 0 until 8) {
             val seed = pool.current() ?: return null
             val url = buildUrl(city, request, seed)
             val code: Int
@@ -289,12 +311,7 @@ object MovyApi {
                 code == 200 && body != null -> {
                     val plain = MovyCrypto.decrypt(body, seed, request.tmdbId)
                     if (plain == null) {
-                        // marker mismatch, this node scrambled with another seed
-                        staleSeedStrikes++
-                        if (staleSeedStrikes >= 2) {
-                            pool.drop()
-                            staleSeedStrikes = 0
-                        }
+                        pool.drop()
                         delay(250)
                         continue
                     }
@@ -306,20 +323,15 @@ object MovyApi {
                     }
                 }
                 code == 401 -> {
-                    staleSeedStrikes++
-                    if (staleSeedStrikes >= 3) {
-                        pool.drop()
-                        staleSeedStrikes = 0
-                    }
+                    pool.drop()
                     delay(250)
                 }
                 code == 429 -> {
-                    if (coolDowns >= 1) return null
+                    if (coolDowns >= 2) return null
                     coolDowns++
                     delay(2500)
                     pool.drop()
                 }
-                // extractor blew up upstream on this node, one more try often lands
                 code == 500 -> {
                     if (serverRetries >= 1) return null
                     serverRetries++

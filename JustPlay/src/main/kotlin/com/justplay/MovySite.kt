@@ -171,19 +171,25 @@ internal object MovySite {
     @Volatile
     private var mainUrl: String = DEFAULT_MAIN
 
+    private fun origin(): String {
+        val scheme = mainUrl.substringBefore("://")
+        val host = mainUrl.substringAfter("://").substringBefore('/')
+        return if (host.startsWith("www.")) "$scheme://$host" else "$scheme://www.$host"
+    }
+
     private fun baseHeaders(): Map<String, String> = mapOf(
         "User-Agent" to UA,
         "Accept" to "*/*",
         "Accept-Language" to "en-US,en;q=0.8",
-        "Referer" to "$mainUrl/",
-        "Origin" to mainUrl
+        "Referer" to "${origin()}/",
+        "Origin" to origin()
     )
 
     private fun playHeaders(): Map<String, String> = mapOf(
         "User-Agent" to UA,
         "Accept-Language" to "en-US,en;q=0.8",
-        "Referer" to "$mainUrl/",
-        "Origin" to mainUrl
+        "Referer" to "${origin()}/",
+        "Origin" to origin()
     )
 
     private suspend fun syncDomain() {
@@ -224,16 +230,21 @@ internal object MovySite {
         private var seed: String? = null
         private var expiresAt = 0L
         private var lastFetchAt = 0L
+        @Volatile
+        private var nextAllowedAt = 0L
         private val mutex = Mutex()
 
         fun drop() {
             seed = null
+            expiresAt = 0L
         }
 
         suspend fun current(): String? {
             mutex.lock()
             try {
-                if (seed != null && System.currentTimeMillis() < expiresAt) return seed
+                val now = System.currentTimeMillis()
+                if (seed != null && now < expiresAt) return seed
+                if (now < nextAllowedAt) return null
                 return fetchPaced()
             } finally {
                 mutex.unlock()
@@ -241,18 +252,27 @@ internal object MovySite {
         }
 
         private suspend fun fetchPaced(): String? {
-            var rateLimited = 0
+            var failures = 0
             while (true) {
-                val wait = lastFetchAt + 1000L - System.currentTimeMillis()
-                if (wait > 0) delay(wait)
+                val paceWait = lastFetchAt + 1000L - System.currentTimeMillis()
+                if (paceWait > 0) delay(paceWait)
                 val res = try {
                     app.get(
                         "$STREAM_BASE/seed?mediaId=$mediaId",
                         headers = baseHeaders(),
                         timeout = 15L
                     )
-                } catch (_: Exception) {
-                    return null
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    lastFetchAt = System.currentTimeMillis()
+                    failures++
+                    if (failures >= 3) {
+                        nextAllowedAt = System.currentTimeMillis() + 3000L
+                        Log.d("Movy", "seed fetch: ${e.message}")
+                        return null
+                    }
+                    delay(500L * failures)
+                    continue
                 }
                 lastFetchAt = System.currentTimeMillis()
                 when {
@@ -262,20 +282,39 @@ internal object MovySite {
                         } catch (_: Exception) {
                             null
                         }
-                        val fresh = reply?.seed?.takeIf { it.isNotBlank() } ?: return null
+                        val fresh = reply?.seed?.takeIf { it.isNotBlank() }
+                        if (fresh.isNullOrBlank()) {
+                            nextAllowedAt = lastFetchAt + 3000L
+                            return null
+                        }
                         seed = fresh
-                        expiresAt = lastFetchAt - 5000L + (reply.ttlMs ?: 30000L)
+                        val ttl = reply.ttlMs ?: 30000L
+                        expiresAt = if (ttl > 3_600_000L) ttl - 5000L else lastFetchAt - 5000L + ttl
+                        nextAllowedAt = 0L
                         return fresh
                     }
-                    res.code == 429 && rateLimited < 1 -> {
-                        rateLimited++
-                        delay(2500)
+                    res.code == 429 || res.code == 403 -> {
+                        failures++
+                        if (failures >= 4) {
+                            nextAllowedAt = System.currentTimeMillis() + 8000L
+                            Log.d("Movy", "seed http ${res.code}")
+                            return null
+                        }
+                        delay(1000L shl (failures - 1))
                     }
-                    else -> return null
+                    else -> {
+                        nextAllowedAt = System.currentTimeMillis() + 3000L
+                        Log.d("Movy", "seed http ${res.code}")
+                        return null
+                    }
                 }
             }
         }
     }
+
+    private val seedPools = ConcurrentHashMap<String, SeedPool>()
+
+    private fun poolFor(mediaId: String): SeedPool = seedPools.computeIfAbsent(mediaId) { SeedPool(it) }
 
     private fun titleOnWire(title: String): String {
         val once = java.net.URLEncoder.encode(title, "UTF-8").replace("+", "%20")
@@ -330,10 +369,9 @@ internal object MovySite {
         originalTitle: String? = null
     ): MovySourcesReply? {
         var transportRetries = 1
-        var staleSeedStrikes = 0
         var coolDowns = 0
         var serverRetries = 0
-        repeat(6) {
+        repeat(8) {
             val seed = pool.current() ?: return null
             val url = buildUrl(
                 city, mediaType, tmdbId, imdbId, title, year, season, episode, seed,
@@ -356,11 +394,7 @@ internal object MovySite {
             when {
                 code == 200 && body != null -> {
                     val plain = MovyCrypto.decrypt(body, seed, tmdbId) ?: run {
-                        staleSeedStrikes++
-                        if (staleSeedStrikes >= 2) {
-                            pool.drop()
-                            staleSeedStrikes = 0
-                        }
+                        pool.drop()
                         delay(250)
                         return@repeat
                     }
@@ -371,15 +405,11 @@ internal object MovySite {
                     }
                 }
                 code == 401 -> {
-                    staleSeedStrikes++
-                    if (staleSeedStrikes >= 3) {
-                        pool.drop()
-                        staleSeedStrikes = 0
-                    }
+                    pool.drop()
                     delay(250)
                 }
                 code == 429 -> {
-                    if (coolDowns >= 1) return null
+                    if (coolDowns >= 2) return null
                     coolDowns++
                     delay(2500)
                     pool.drop()
@@ -461,7 +491,7 @@ internal object MovySite {
                 callback.invoke(
                     newExtractorLink("[Movy]", name, url, type) {
                         qualityValue(qualityLabel)?.let { quality = it }
-                        referer = "$mainUrl/"
+                        referer = "${origin()}/"
                         headers = playHeaders()
                     }
                 )
@@ -512,7 +542,7 @@ internal object MovySite {
         val year = (res.matchYear ?: 0).toString()
         val season = res.season ?: 1
         val episode = res.episode ?: 1
-        val pool = SeedPool(tmdbId)
+        val pool = poolFor(tmdbId)
 
         val seenLinks = ConcurrentHashMap.newKeySet<String>()
         val seenSubUrls = ConcurrentHashMap.newKeySet<String>()

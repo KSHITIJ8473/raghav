@@ -258,7 +258,7 @@ class MovyProvider : MainAPI() {
             germanTitle = obj.optString("g").takeIf { it.isNotBlank() },
             originalTitle = obj.optString("o").takeIf { it.isNotBlank() },
         )
-        val pool = MovyApi.SeedPool(tmdbId)
+        val pool = MovyApi.poolFor(tmdbId)
 
         val seenLinks = ConcurrentHashMap.newKeySet<String>()
         val seenSubUrls = ConcurrentHashMap.newKeySet<String>()
@@ -268,7 +268,6 @@ class MovyProvider : MainAPI() {
         suspend fun emitSubtitles(city: MovyApi.City, reply: MovySourcesReply) {
             reply.subtitles.orEmpty().forEach { sub ->
                 val url = sub.url?.takeIf { it.startsWith("http") } ?: return@forEach
-                // some servers leave the format off and only the url carries it
                 val path = url.substringBefore('?').lowercase()
                 val format = sub.type?.lowercase()
                     ?: path.substringAfterLast('.', "").takeIf { it == "vtt" || it == "srt" }
@@ -296,8 +295,6 @@ class MovyProvider : MainAPI() {
                 val url = source.url?.takeIf { it.startsWith("http") } ?: return@forEach
                 val qualityLabel = source.quality.orEmpty().trim()
                 if (qualityLabel.isEmpty()) return@forEach
-                // austin only keeps the english row, delhi carries the rest of
-                // the indian languages
                 if (city.slug == "austin" && qualityLabel != "English") return@forEach
                 if (!seenLinks.add(url)) return@forEach
                 val label = buildString {

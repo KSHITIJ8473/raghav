@@ -25,14 +25,12 @@ object AniLightApi {
 
     fun urlEncode(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    // the api lives on an api. subdomain of the site so both follow one stored domain
     suspend fun refreshDomain() {
         val domain = FirebaseDomainHelper.getDomain("anilight")?.removeSuffix("/") ?: return
         if (domain == site) return
         val host = domain.substringAfter("://").substringBefore('/')
         site = domain
         api = "${domain.substringBefore("://")}://api.$host/api"
-        // a session minted against the old host is worthless after a domain swap
         sessionToken = null
         sessionExpiresAt = 0L
     }
@@ -41,8 +39,11 @@ object AniLightApi {
         "User-Agent" to USER_AGENT,
         "Accept" to "application/json, text/plain, */*",
         "Accept-Language" to "en-US,en;q=0.9",
-        "Referer" to "$site/"
+        "Referer" to "$site/",
+        "Origin" to site
     )
+
+    fun streamHeaders(): Map<String, String> = browserHeaders()
 
     private suspend fun getJson(url: String, timeout: Long = 20L): String? {
         return try {
@@ -54,7 +55,6 @@ object AniLightApi {
         }
     }
 
-    // the site falls back to a direct verify token when the sources/session handshake is refused, every sources call carries the header the api demands
     @Volatile
     private var sessionToken: String? = null
     @Volatile
@@ -65,28 +65,36 @@ object AniLightApi {
         if (!force && sessionToken != null && now < sessionExpiresAt - 60_000L) {
             return sessionToken
         }
-        return try {
-            val res = app.post(
-                "$api/sources/verify",
-                headers = browserHeaders(),
-                json = mapOf("token" to "direct"),
-                timeout = 15L
-            )
-            if (!res.isSuccessful) return sessionToken
-            val parsed = parseJson<SessionResponse>(res.text)
-            val token = parsed.sessionToken?.takeIf { it.isNotBlank() } ?: return sessionToken
-            sessionToken = token
-            sessionExpiresAt = parsed.expiresAt ?: (now + 24 * 60 * 60 * 1000L)
-            token
-        } catch (e: Exception) {
-            Log.d(TAG, "session: ${e.message}")
-            sessionToken
+        val attempts = listOf(
+            "$api/sources/session" to emptyMap<String, String>(),
+            "$api/sources/verify" to mapOf("token" to "direct")
+        )
+        for ((url, body) in attempts) {
+            try {
+                val res = app.post(url, headers = browserHeaders(), json = body, timeout = 15L)
+                if (!res.isSuccessful) continue
+                val parsed = parseJson<SessionResponse>(res.text)
+                val token = parsed.sessionToken?.takeIf { it.isNotBlank() } ?: continue
+                sessionToken = token
+                sessionExpiresAt = parsed.expiresAt ?: (now + 24 * 60 * 60 * 1000L)
+                return token
+            } catch (e: Exception) {
+                Log.d(TAG, "session: ${e.message}")
+            }
         }
+        return sessionToken
     }
 
-    suspend fun sources(id: Int, episode: Int, language: String, backup: Boolean): SourcesResponse? {
-        val url = "$api/sources?id=$id&episode=$episode&language=$language" +
-            if (backup) "&backup=true" else ""
+    suspend fun sources(id: Int, slug: String?, episode: Int, language: String, backup: Boolean): SourcesResponse? {
+        val tail = if (backup) "&backup=true" else ""
+        val slugUrl = slug?.takeIf { it.isNotBlank() }?.let { "$api/sources?slug=$it&episode=$episode&language=$language$tail" }
+        val idUrl = "$api/sources?id=$id&episode=$episode&language=$language$tail"
+        val bySlug = slugUrl?.let { fetchSources(it) }
+        if (!bySlug?.sources.isNullOrEmpty()) return bySlug
+        return fetchSources(idUrl)
+    }
+
+    private suspend fun fetchSources(url: String): SourcesResponse? {
         for (attempt in 0..1) {
             val token = session(attempt == 1) ?: return null
             try {
@@ -110,30 +118,11 @@ object AniLightApi {
         return null
     }
 
-    // every stream token resolves through the load balancer, the cdn link behind the redirect is what the player gets
-    suspend fun resolveStream(token: String): String? {
-        return try {
-            val res = app.get(
-                "$api/lb/e/$token",
-                headers = browserHeaders(),
-                allowRedirects = false,
-                timeout = 15L
-            )
-            val location = res.headers["location"]?.trim().orEmpty()
-            if (location.startsWith("http")) {
-                location
-            } else if (res.code in 300..399) {
-                "$api/lb/e/$token"
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "lb resolve: ${e.message}")
-            null
-        }
+    fun streamUrl(token: String, proxies: List<String>?): String {
+        val base = proxies?.firstOrNull { it.isNotBlank() }?.trimEnd('/') ?: "https://media.satella.online"
+        return "$base/e/$token"
     }
 
-    // backup mirrors sometimes answer forbidden for a title the scraper never captured, the playlist is fetched up front so dead mirrors are dropped
     suspend fun hlsMaster(url: String): Pair<String, Int?>? {
         return try {
             val res = app.get(url, headers = browserHeaders(), timeout = 20L)
@@ -167,7 +156,6 @@ object AniLightApi {
     @Volatile
     private var homepageCheckedAt: Long = 0L
 
-    // one homepage document feeds seven mainpage rows, the cache keeps them from re downloading it
     suspend fun homepage(): HomepageResponse? {
         val cached = homepageCache
         if (cached != null && System.currentTimeMillis() - homepageCheckedAt < 5 * 60_000L) {

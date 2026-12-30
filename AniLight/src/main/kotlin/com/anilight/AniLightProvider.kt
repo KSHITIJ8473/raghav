@@ -146,19 +146,18 @@ class AniLightProvider : MainAPI() {
         val hasDub = entries.any { it.dub == true }
         val hasSub = entries.any { it.sub == true }
 
-        // the app hides the sub dub switcher on movie types, so dual audio movies stay regular anime
         val tvType = when {
             anime.format == "MOVIE" && hasDub -> TvType.Anime
             else -> tvTypeOf(anime.format)
         }
 
         val subEpisodes = if (hasSub) {
-            entries.filter { it.sub == true }.map { it.toEpisode(animeId, "sub") }
+            entries.filter { it.sub == true }.map { it.toEpisode(animeId, slug, "sub") }
         } else {
             emptyList()
         }
         val dubEpisodes = if (hasDub) {
-            entries.filter { it.dub == true }.map { it.toEpisode(animeId, "dub") }
+            entries.filter { it.dub == true }.map { it.toEpisode(animeId, slug, "dub") }
         } else {
             emptyList()
         }
@@ -195,16 +194,16 @@ class AniLightProvider : MainAPI() {
         return response
     }
 
-    private fun EpisodeEntry.toEpisode(animeId: Int, audio: String): Episode {
+    private fun EpisodeEntry.toEpisode(animeId: Int, slug: String, audio: String): Episode {
         val num = number ?: 1
         val data = AniLightEpisodeData(
             animeId = animeId,
+            slug = slug,
             episode = num,
             audio = audio
         ).toJson()
         return newEpisode(data) {
             this.episode = num
-            // blank names fall back to the plain number so the row never shows gaps
             this.name = title?.takeIf { it.isNotBlank() } ?: "Episode $num"
             this.posterUrl = img?.takeIf { it.startsWith("http") }
             this.description = buildString {
@@ -260,11 +259,11 @@ class AniLightProvider : MainAPI() {
         val seenLinks = mutableSetOf<String>()
         var emitted = false
 
-        // the site's own library, one row per quality, direct mp4 files
-        val own = AniLightApi.sources(animeId, episode, language, backup = false)
+        val own = AniLightApi.sources(animeId, ref.slug, episode, language, backup = false)
+        val ownProxies = own?.streamProxies
         own?.sources.orEmpty().forEach { entry ->
             val token = entry.tokens().firstOrNull() ?: return@forEach
-            val streamUrl = AniLightApi.resolveStream(token) ?: return@forEach
+            val streamUrl = AniLightApi.streamUrl(token, ownProxies)
             if (!seenLinks.add(streamUrl)) return@forEach
             val height = qualityHeight(entry.quality)
             callback.invoke(
@@ -278,20 +277,22 @@ class AniLightProvider : MainAPI() {
                     type = ExtractorLinkType.VIDEO
                 ) {
                     height?.let { quality = it }
+                    this.headers = AniLightApi.streamHeaders()
+                    this.referer = "${AniLightApi.site()}/"
                 }
             )
             emitted = true
         }
         own?.tracks.orEmpty().let { emitSubtitles(it, seenSubs, subtitleCallback) }
 
-        // the megaplay scraped mirrors, hls playlists behind the same balancer
-        val backup = AniLightApi.sources(animeId, episode, language, backup = true)
+        val backup = AniLightApi.sources(animeId, ref.slug, episode, language, backup = true)
+        val backupProxies = backup?.streamProxies
         backup?.sources.orEmpty().forEach { entry ->
             val tokens = entry.tokens()
             val results = coroutineScope {
                 tokens.mapIndexed { index, token ->
                     async(Dispatchers.IO) {
-                        val streamUrl = AniLightApi.resolveStream(token) ?: return@async null
+                        val streamUrl = AniLightApi.streamUrl(token, backupProxies)
                         val master = AniLightApi.hlsMaster(streamUrl) ?: return@async null
                         index to master
                     }
@@ -312,6 +313,8 @@ class AniLightProvider : MainAPI() {
                         type = ExtractorLinkType.M3U8
                     ) {
                         maxHeight?.let { quality = it }
+                        this.headers = AniLightApi.streamHeaders()
+                        this.referer = "${AniLightApi.site()}/"
                     }
                 )
                 emitted = true
@@ -322,7 +325,6 @@ class AniLightProvider : MainAPI() {
         return emitted
     }
 
-    // only caption rows are kept, sprite tracks cannot be played by the player
     private suspend fun emitSubtitles(
         tracks: List<CaptionTrack>,
         seen: MutableSet<String>,
@@ -346,7 +348,6 @@ class AniLightProvider : MainAPI() {
         }
     }
 
-    // quality labels arrive as pixel heights like 1080p or 1036p
     private fun qualityHeight(label: String?): Int? {
         val digits = label?.filter { it.isDigit() } ?: return null
         return digits.toIntOrNull()?.takeIf { it in 100..4320 }

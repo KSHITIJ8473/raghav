@@ -126,7 +126,8 @@ data class EpisodeEntry(
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class SourcesResponse(
     val tracks: List<CaptionTrack>? = null,
-    val sources: List<SourceEntry>? = null
+    val sources: List<SourceEntry>? = null,
+    val streamProxies: List<String>? = null
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -139,7 +140,6 @@ data class CaptionTrack(
     @JsonProperty("default") val isDefault: Boolean? = null
 )
 
-// the self hosted rows carry one token per quality entry while the backup row packs every mirror token into a single list
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class SourceEntry(
     val url: Any? = null,
@@ -166,7 +166,6 @@ object SubtitleLabels {
         "vi" to "Vietnamese", "zh" to "Chinese"
     )
 
-    // iso codes are expanded so the player list reads the same language on both rows
     fun prettify(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return trimmed
@@ -190,6 +189,7 @@ data class SessionResponse(
 
 data class AniLightEpisodeData(
     val animeId: Int? = null,
+    val slug: String? = null,
     val episode: Int? = null,
     val audio: String? = null
 )

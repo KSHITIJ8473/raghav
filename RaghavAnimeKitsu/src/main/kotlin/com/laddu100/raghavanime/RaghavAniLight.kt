@@ -69,19 +69,18 @@ class RaghavAniLight : MainAPI() {
         val hasDub = entries.any { it.dub == true }
         val hasSub = entries.any { it.sub == true }
 
-        // the app hides the sub dub switcher on movie types, so dual audio movies stay regular anime
         val tvType = when {
             anime.format == "MOVIE" && hasDub -> TvType.Anime
             else -> tvTypeOf(anime.format)
         }
 
         val subEpisodes = if (hasSub) {
-            entries.filter { it.sub == true }.map { it.toEpisode(animeId, "sub") }
+            entries.filter { it.sub == true }.map { it.toEpisode(animeId, slug, "sub") }
         } else {
             emptyList()
         }
         val dubEpisodes = if (hasDub) {
-            entries.filter { it.dub == true }.map { it.toEpisode(animeId, "dub") }
+            entries.filter { it.dub == true }.map { it.toEpisode(animeId, slug, "dub") }
         } else {
             emptyList()
         }
@@ -115,16 +114,16 @@ class RaghavAniLight : MainAPI() {
         else -> TvType.Anime
     }
 
-    private fun AniLightEpisode.toEpisode(animeId: Int, audio: String): Episode {
+    private fun AniLightEpisode.toEpisode(animeId: Int, slug: String, audio: String): Episode {
         val num = number ?: 1
         val data = AniLightEpisodeData(
             animeId = animeId,
+            slug = slug,
             episode = num,
             audio = audio
         ).toJson()
         return newEpisode(data) {
             this.episode = num
-            // blank names fall back to the plain number so the row never shows gaps
             this.name = title?.takeIf { it.isNotBlank() } ?: "Episode $num"
             this.posterUrl = img?.takeIf { it.startsWith("http") }
             this.description = buildString {
@@ -179,11 +178,11 @@ class RaghavAniLight : MainAPI() {
         val seenLinks = mutableSetOf<String>()
         var emitted = false
 
-        // the site's own library, one row per quality, direct mp4 files
-        val own = RaghavAniLightApi.sources(animeId, episode, language, backup = false)
+        val own = RaghavAniLightApi.sources(animeId, ref.slug, episode, language, backup = false)
+        val ownProxies = own?.streamProxies
         own?.sources.orEmpty().forEach { entry ->
             val token = entry.tokens().firstOrNull() ?: return@forEach
-            val streamUrl = RaghavAniLightApi.resolveStream(token) ?: return@forEach
+            val streamUrl = RaghavAniLightApi.streamUrl(token, ownProxies)
             if (!seenLinks.add(streamUrl)) return@forEach
             val height = qualityHeight(entry.quality)
             callback.invoke(
@@ -197,20 +196,22 @@ class RaghavAniLight : MainAPI() {
                     type = ExtractorLinkType.VIDEO
                 ) {
                     height?.let { quality = it }
+                    this.headers = RaghavAniLightApi.streamHeaders()
+                    this.referer = "${RaghavAniLightApi.site()}/"
                 }
             )
             emitted = true
         }
         own?.tracks.orEmpty().let { emitSubtitles(it, seenSubs, subtitleCallback) }
 
-        // the megaplay scraped mirrors, hls playlists behind the same balancer
-        val backup = RaghavAniLightApi.sources(animeId, episode, language, backup = true)
+        val backup = RaghavAniLightApi.sources(animeId, ref.slug, episode, language, backup = true)
+        val backupProxies = backup?.streamProxies
         backup?.sources.orEmpty().forEach { entry ->
             val tokens = entry.tokens()
             val results = coroutineScope {
                 tokens.mapIndexed { index, token ->
                     async(Dispatchers.IO) {
-                        val streamUrl = RaghavAniLightApi.resolveStream(token) ?: return@async null
+                        val streamUrl = RaghavAniLightApi.streamUrl(token, backupProxies)
                         val master = RaghavAniLightApi.hlsMaster(streamUrl) ?: return@async null
                         index to master
                     }
@@ -227,7 +228,10 @@ class RaghavAniLight : MainAPI() {
                             name = "MegaPlay $audioLabel",
                             url = master.first,
                             type = ExtractorLinkType.M3U8
-                        )
+                        ) {
+                            this.headers = RaghavAniLightApi.streamHeaders()
+                            this.referer = "${RaghavAniLightApi.site()}/"
+                        }
                     )
                     emitted = true
                 } else {
@@ -242,6 +246,8 @@ class RaghavAniLight : MainAPI() {
                                 type = ExtractorLinkType.M3U8
                             ) {
                                 quality = height
+                                this.headers = RaghavAniLightApi.streamHeaders()
+                                this.referer = "${RaghavAniLightApi.site()}/"
                             }
                         )
                         emitted = true
@@ -254,7 +260,6 @@ class RaghavAniLight : MainAPI() {
         return emitted
     }
 
-    // only caption rows are kept, sprite tracks cannot be played by the player
     private suspend fun emitSubtitles(
         tracks: List<AniLightCaption>,
         seen: MutableSet<String>,
@@ -278,7 +283,6 @@ class RaghavAniLight : MainAPI() {
         }
     }
 
-    // iso codes are expanded so the player list reads the same language on both rows
     private fun prettifySubtitleLabel(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return trimmed
@@ -328,7 +332,6 @@ class RaghavAniLight : MainAPI() {
         }
     }
 
-    // quality labels arrive as pixel heights like 1080p or 1036p
     private fun qualityHeight(label: String?): Int? {
         val digits = label?.filter { it.isDigit() } ?: return null
         return digits.toIntOrNull()?.takeIf { it in 100..4320 }
@@ -355,14 +358,12 @@ internal object RaghavAniLightApi {
 
     fun urlEncode(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    // the api lives on an api. subdomain of the site so both follow one stored domain
     suspend fun refreshDomain() {
         val domain = FirebaseDomainHelper.getDomain("anilight")?.removeSuffix("/") ?: return
         if (domain == site) return
         val host = domain.substringAfter("://").substringBefore('/')
         site = domain
         api = "${domain.substringBefore("://")}://api.$host/api"
-        // a session minted against the old host is worthless after a domain swap
         sessionToken = null
         sessionExpiresAt = 0L
     }
@@ -371,8 +372,11 @@ internal object RaghavAniLightApi {
         "User-Agent" to USER_AGENT,
         "Accept" to "application/json, text/plain, */*",
         "Accept-Language" to "en-US,en;q=0.9",
-        "Referer" to "$site/"
+        "Referer" to "$site/",
+        "Origin" to site
     )
+
+    fun streamHeaders(): Map<String, String> = browserHeaders()
 
     private suspend fun getJson(url: String, timeout: Long = 20L): String? {
         return try {
@@ -384,7 +388,6 @@ internal object RaghavAniLightApi {
         }
     }
 
-    // the site falls back to a direct verify token when the sources/session handshake is refused, every sources call carries the header the api demands
     @Volatile
     private var sessionToken: String? = null
     @Volatile
@@ -395,28 +398,36 @@ internal object RaghavAniLightApi {
         if (!force && sessionToken != null && now < sessionExpiresAt - 60_000L) {
             return sessionToken
         }
-        return try {
-            val res = app.post(
-                "$api/sources/verify",
-                headers = browserHeaders(),
-                json = mapOf("token" to "direct"),
-                timeout = 15L
-            )
-            if (!res.isSuccessful) return sessionToken
-            val parsed = parseJson<AniLightSession>(res.text)
-            val token = parsed.sessionToken?.takeIf { it.isNotBlank() } ?: return sessionToken
-            sessionToken = token
-            sessionExpiresAt = parsed.expiresAt ?: (now + 24 * 60 * 60 * 1000L)
-            token
-        } catch (e: Exception) {
-            Log.d(TAG, "session: ${e.message}")
-            sessionToken
+        val attempts = listOf(
+            "$api/sources/session" to emptyMap<String, String>(),
+            "$api/sources/verify" to mapOf("token" to "direct")
+        )
+        for ((url, body) in attempts) {
+            try {
+                val res = app.post(url, headers = browserHeaders(), json = body, timeout = 15L)
+                if (!res.isSuccessful) continue
+                val parsed = parseJson<AniLightSession>(res.text)
+                val token = parsed.sessionToken?.takeIf { it.isNotBlank() } ?: continue
+                sessionToken = token
+                sessionExpiresAt = parsed.expiresAt ?: (now + 24 * 60 * 60 * 1000L)
+                return token
+            } catch (e: Exception) {
+                Log.d(TAG, "session: ${e.message}")
+            }
         }
+        return sessionToken
     }
 
-    suspend fun sources(id: Int, episode: Int, language: String, backup: Boolean): AniLightSources? {
-        val url = "$api/sources?id=$id&episode=$episode&language=$language" +
-            if (backup) "&backup=true" else ""
+    suspend fun sources(id: Int, slug: String?, episode: Int, language: String, backup: Boolean): AniLightSources? {
+        val tail = if (backup) "&backup=true" else ""
+        val slugUrl = slug?.takeIf { it.isNotBlank() }?.let { "$api/sources?slug=$it&episode=$episode&language=$language$tail" }
+        val idUrl = "$api/sources?id=$id&episode=$episode&language=$language$tail"
+        val bySlug = slugUrl?.let { fetchSources(it) }
+        if (!bySlug?.sources.isNullOrEmpty()) return bySlug
+        return fetchSources(idUrl)
+    }
+
+    private suspend fun fetchSources(url: String): AniLightSources? {
         for (attempt in 0..1) {
             val token = session(attempt == 1) ?: return null
             try {
@@ -440,30 +451,11 @@ internal object RaghavAniLightApi {
         return null
     }
 
-    // every stream token resolves through the load balancer, the cdn link behind the redirect is what the player gets
-    suspend fun resolveStream(token: String): String? {
-        return try {
-            val res = app.get(
-                "$api/lb/e/$token",
-                headers = browserHeaders(),
-                allowRedirects = false,
-                timeout = 15L
-            )
-            val location = res.headers["location"]?.trim().orEmpty()
-            if (location.startsWith("http")) {
-                location
-            } else if (res.code in 300..399) {
-                "$api/lb/e/$token"
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "lb resolve: ${e.message}")
-            null
-        }
+    fun streamUrl(token: String, proxies: List<String>?): String {
+        val base = proxies?.firstOrNull { it.isNotBlank() }?.trimEnd('/') ?: "https://media.satella.online"
+        return "$base/e/$token"
     }
 
-    // backup mirrors sometimes answer forbidden for a title the scraper never captured, the playlist is fetched up front so dead mirrors are dropped
     suspend fun hlsMaster(url: String): Pair<String, String>? {
         return try {
             val res = app.get(url, headers = browserHeaders(), timeout = 20L)
@@ -581,7 +573,8 @@ data class AniLightEpisode(
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class AniLightSources(
     val tracks: List<AniLightCaption>? = null,
-    val sources: List<AniLightSourceEntry>? = null
+    val sources: List<AniLightSourceEntry>? = null,
+    val streamProxies: List<String>? = null
 )
 
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -592,7 +585,6 @@ data class AniLightCaption(
     val label: String? = null
 )
 
-// the self hosted rows carry one token per quality entry while the backup row packs every mirror token into a single list
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class AniLightSourceEntry(
     val url: Any? = null,
@@ -613,6 +605,7 @@ data class AniLightSession(
 
 data class AniLightEpisodeData(
     val animeId: Int? = null,
+    val slug: String? = null,
     val episode: Int? = null,
     val audio: String? = null
 )

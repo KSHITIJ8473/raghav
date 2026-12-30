@@ -74,7 +74,6 @@ object IptvPlaylistParser {
                             }
 
                         value.contains(":") -> {
-                            // walked pair by pair, splitting on every colon mangles the pairs after the first
                             val pairs = linkedMapOf<String, String>()
                             for (pair in value.split(",")) {
                                 val kid = hexOrNull(pair.substringBefore(":")) ?: continue

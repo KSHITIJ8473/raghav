@@ -10,7 +10,6 @@ import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 class LiveTgTvPlugin : Plugin() {
 
     override fun load(context: Context) {
-        // a firebase value under livetgtv_playlist repoints the default feed without an update
         registerMainAPI(
             LiveTgTvProvider(
                 "LiveTGTV + M3U PLAYER",
@@ -42,7 +41,7 @@ class LiveTgTvPlugin : Plugin() {
     }
 
     companion object {
-        const val DEFAULT_PLAYLIST_URL = "https://livetgtv.lovable.app/api/public/playlist.m3u"
+        const val DEFAULT_PLAYLIST_URL = "https://livetvbytg.lovable.app/api/public/playlist.m3u"
         const val PLAYLIST_FIREBASE_KEY = "livetgtv_playlist"
         const val PREFS_NAME = "livetgtv_prefs"
         const val PREF_PLAYLISTS = "playlists"

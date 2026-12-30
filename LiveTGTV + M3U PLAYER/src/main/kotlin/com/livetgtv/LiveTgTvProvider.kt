@@ -62,7 +62,6 @@ class LiveTgTvProvider(
         private const val DEFAULT_USER_AGENT =
             "OTT Navigator/1.7.1.4 (Linux;Android 13; en; 1fin92n)"
 
-        // the feed regenerates server side, holding the parse keeps pages instant
         private const val PLAYLIST_TTL_MS = 10L * 60L * 1000L
 
         private val CENC_KID = Regex("cenc:default_KID=[\"']([0-9a-fA-F\\-]{36})[\"']")
@@ -78,7 +77,6 @@ class LiveTgTvProvider(
 
     private val baseClient: OkHttpClient by lazy { clientFor(baseHeaders) }
 
-    // generation on the feed server alone takes up to half a minute
     private fun clientFor(replacement: Map<String, String>): OkHttpClient {
         return OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -117,7 +115,6 @@ class LiveTgTvProvider(
                 parsed
             }
         } catch (e: Exception) {
-            // keep serving the last good parse while the feed is unreachable
             val fallback = synchronized(cacheLock) { cachedItems }
             if (fallback.isEmpty()) throw e
             fallback
@@ -255,7 +252,6 @@ class LiveTgTvProvider(
             return true
         }
 
-        // no embedded pair, ask the license server the way the site player does
         val kidHex = manifestKids(url, playbackHeaders)?.firstOrNull()
             ?: UUID.randomUUID().toString().replace("-", "").lowercase()
         val kidBase64 = hexToBase64Url(kidHex) ?: kidHex
@@ -281,8 +277,6 @@ class LiveTgTvProvider(
         return true
     }
 
-    // multiple clearkey pairs ride inside the kid string the way the jiotv providers pack them,
-    // limited to the kids the manifest asks for when it is reachable
     private suspend fun clearKeyLink(
         item: LoadData,
         url: String,
@@ -375,7 +369,6 @@ class LiveTgTvProvider(
         }
     }
 
-    // some feeds put their headers straight on the playlist url behind a pipe
     private suspend fun getWithCustomHeaders(url: String): String {
         var finalUrl = url
         var replacement: Map<String, String>? = null
@@ -402,7 +395,6 @@ class LiveTgTvProvider(
         }
     }
 
-    // a few feeds ship the playlist as an aes blob instead of text
     private fun decryptContent(content: String): String {
         if (content.startsWith("#EXTM3U") || content.startsWith("#EXTINF") || content.startsWith("#KODIPROP")) {
             return content
@@ -456,7 +448,6 @@ class LiveTgTvProvider(
         return CookieRefreshInterceptor(extractorLink)
     }
 
-    // stream hosts rotate set-cookies, the starting cookie has to survive every segment request
     private class CookieRefreshInterceptor(private val link: ExtractorLink) : Interceptor {
         private var currentCookie: String? = link.headers["Cookie"]
 
@@ -491,7 +482,6 @@ class LiveTgTvProvider(
         }
     }
 
-    // feeds that demand a specific player user agent or origin fail without these swapped in
     private class HeaderReplacementInterceptor(
         private val customHeaders: Map<String, String>
     ) : Interceptor {

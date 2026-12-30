@@ -1,12 +1,14 @@
 package com.netnaija
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 
-@JsonIgnoreProperties(ignoreUnknown = true)
 object FirebaseDomainHelper {
-    private const val URL = "https://cloudstreampluginhelper-default-rtdb.firebaseio.com/.json"
+    private val URLS = listOf(
+        "https://kshitij8473.github.io/plugin-domains/domains.json",
+        "https://raw.githubusercontent.com/KSHITIJ8473/plugin-domains/main/domains.json",
+        "https://cdn.jsdelivr.net/gh/KSHITIJ8473/plugin-domains@main/domains.json"
+    )
     private const val CACHE_TTL_MS = 5 * 60 * 1000L
 
     @Volatile
@@ -15,30 +17,22 @@ object FirebaseDomainHelper {
     @Volatile
     private var lastLoadTime: Long = 0L
 
-    @Volatile
-    private var everLoadedSuccessfully: Boolean = false
-
     private suspend fun load(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && everLoadedSuccessfully && now - lastLoadTime < CACHE_TTL_MS) {
-            return
+        if (!force && lastLoadTime > 0L && now - lastLoadTime < CACHE_TTL_MS) return
+        for (url in URLS) {
+            try {
+                val parsed = parseJson<Map<String, String>>(app.get(url, timeout = 5L).text)
+                val cleaned = parsed.filterValues { it.isNotBlank() }
+                    .mapValues { it.value.trim().trim('"', '\'').trim().trimEnd('/') }
+                if (cleaned.isEmpty()) continue
+                domains = cleaned
+                lastLoadTime = now
+                return
+            } catch (_: Exception) {
+            }
         }
-        try {
-            val response = app.get(URL, timeout = 5000L).text
-            val parsed = parseJson<Map<String, Any?>>(response)
-            domains = parsed.mapNotNull { (k, v) ->
-                val strVal = when (v) {
-                    is String -> v
-                    is Number -> v.toString()
-                    else -> null
-                }
-                strVal?.takeIf { it.isNotBlank() }?.let { k to it.removeSuffix("/") }
-            }.toMap()
-            lastLoadTime = now
-            everLoadedSuccessfully = true
-        } catch (_: Exception) {
-            lastLoadTime = now
-        }
+        lastLoadTime = now
     }
 
     suspend fun getDomain(key: String): String? {

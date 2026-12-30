@@ -34,7 +34,6 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -50,10 +49,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 data class LiveInfo(
@@ -267,37 +264,33 @@ object LiveSports {
         .addInterceptor(StaleDomainInterceptor(domain))
         .build()
 
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    private data class RemoteConfig(val entries: Map<String, String>? = null)
+    private val DOMAIN_URLS = listOf(
+        "https://kshitij8473.github.io/plugin-domains/domains.json",
+        "https://raw.githubusercontent.com/KSHITIJ8473/plugin-domains/main/domains.json",
+        "https://cdn.jsdelivr.net/gh/KSHITIJ8473/plugin-domains@main/domains.json"
+    )
 
-    private suspend fun baseUrlFromFirebase(): String? {
-        return try {
-            withContext(Dispatchers.IO) {
-                val body = """
-                    {"appInstanceId":"${UUID.randomUUID().toString().replace("-", "")}","appInstanceIdToken":"","appId":"1:963020218535:android:47ec53252c64fb3c9c7b82","countryCode":"US","languageCode":"en-US","platformVersion":"30","timeZone":"UTC","appVersion":"5.0","appBuild":"50","packageName":"com.cricfy.tv","sdkVersion":"22.1.0","analyticsUserProperties":{}}
-                """.trimIndent()
-                val request = Request.Builder()
-                    .url("https://firebaseremoteconfig.googleapis.com/v1/projects/963020218535/namespaces/firebase:fetch")
-                    .post(body.toRequestBody("application/json".toMediaType()))
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json")
-                    .header("X-Android-Package", "com.cricfy.tv")
-                    .header("X-Goog-Api-Key", "AIzaSyAh9jkEU0E_UYxH0m_BKAt-uUSTiTPqhb8")
-                    .header("X-Google-GFE-Can-Retry", "yes")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@withContext null
-                    val entries = parseJson<RemoteConfig>(response.body.string()).entries
-                    (entries?.get("cric_api2") ?: entries?.get("cric_api1"))?.trimEnd('/')
+    private suspend fun baseUrlFromDomains(): String? {
+        return withContext(Dispatchers.IO) {
+            for (url in DOMAIN_URLS) {
+                try {
+                    val request = Request.Builder().url(url).build()
+                    val value = client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) return@use null
+                        val body = response.body?.string()
+                        if (body.isNullOrBlank()) null
+                        else parseJson<Map<String, String>>(body).let { it["cric_api2"] ?: it["cric_api1"] }
+                    } ?: continue
+                    return@withContext value.trimEnd('/')
+                } catch (_: Exception) {
                 }
             }
-        } catch (_: Exception) {
             null
         }
     }
 
     private suspend fun baseUrl(): String =
-        domain.get(fetch = { baseUrlFromFirebase() }, fallback = { DEFAULT_BASE })
+        domain.get(fetch = { baseUrlFromDomains() }, fallback = { DEFAULT_BASE })
 
     suspend fun fetchEvents(): List<LiveEvent> {
         return try {

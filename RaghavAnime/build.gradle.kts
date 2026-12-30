@@ -1,4 +1,4 @@
-version = 106
+version = 107
 
 android {
     buildFeatures {

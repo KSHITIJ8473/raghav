@@ -7,6 +7,7 @@ import com.fasterxml.jackson.module.kotlin.KotlinModule
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -86,7 +87,13 @@ class RaghavReAnime : MainAPI() {
                     any.set(true)
                     if (!embed.hardsub && subsSent.compareAndSet(false, true)) {
                         resolved.subtitles.forEach { sub ->
-                            subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
+                            if (sub.url.substringBefore('?').lowercase().endsWith(".sup")) return@forEach
+                            subtitleCallback.invoke(newSubtitleFile(sub.language, sub.url) {
+                                headers = mapOf(
+                                    "User-Agent" to FlixStream.USER_AGENT,
+                                    "Referer" to resolved.embedUrl
+                                )
+                            })
                         }
                     }
                     val label = if (embed.hardsub) {

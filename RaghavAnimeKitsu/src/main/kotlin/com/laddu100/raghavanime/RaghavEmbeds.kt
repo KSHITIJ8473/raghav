@@ -1,6 +1,7 @@
 package com.laddu100.raghavanime
 
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
@@ -114,12 +115,16 @@ object RaghavEmbeds {
         val hardsub = variant == 3
         if (!hardsub) {
             resolved.subtitles.forEach { sub ->
-                subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
+                if (sub.url.substringBefore('?').lowercase().endsWith(".sup")) return@forEach
+                subtitleCallback.invoke(newSubtitleFile(sub.language, sub.url) {
+                    headers = mapOf(
+                        "User-Agent" to FlixStream.USER_AGENT,
+                        "Referer" to resolved.embedUrl
+                    )
+                })
             }
         }
         val name = if (hardsub) "$label (Hardsub)" else "ReAnime HD-$variant DUB & SUB"
-        // source is the registered main api name so the player finds the
-        // playlist interceptor registered on it
         callback.invoke(
             newExtractorLink(MAIN_SOURCE, name, resolved.masterUrl, type = ExtractorLinkType.M3U8) {
                 resolved.quality?.let { this.quality = it }
@@ -251,7 +256,7 @@ object RaghavEmbeds {
         return true
     }
 
-    private fun passSubtitle(embedUrl: String, subtitleCallback: (SubtitleFile) -> Unit) {
+    private suspend fun passSubtitle(embedUrl: String, subtitleCallback: (SubtitleFile) -> Unit) {
         try {
             val query = URL(embedUrl).query ?: return
             val sub = Regex("""(?:sub|caption_1|c1_file)=([^&]+)""").find(query)?.groupValues?.get(1)
@@ -259,7 +264,9 @@ object RaghavEmbeds {
             val decoded = URLDecoder.decode(sub, "UTF-8")
             val label = Regex("""(?:sub_1|c1_label)=([^&]+)""").find(query)?.groupValues?.get(1)
                 ?.let { URLDecoder.decode(it, "UTF-8") } ?: "English"
-            subtitleCallback.invoke(SubtitleFile(label, decoded))
+            subtitleCallback.invoke(newSubtitleFile(label, decoded) {
+                headers = mapOf("User-Agent" to USER_AGENT, "Referer" to "https://${hostOf(embedUrl)}/")
+            })
         } catch (e: Exception) {
             if (e is CancellationException) throw e
         }

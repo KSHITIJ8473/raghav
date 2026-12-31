@@ -12,7 +12,6 @@ import java.io.ByteArrayInputStream
 
 object GoTakuCrypto {
 
-    // the api answers 426 for older versions
     private const val SEALED_VERSION = 10
 
     private val apiSeed = intArrayOf(
@@ -20,7 +19,6 @@ object GoTakuCrypto {
         40, 181, 197, 210, 194, 90, 232, 35, 247, 20, 130, 43, 71, 117, 123, 82
     ).map { it.toByte() }.toByteArray()
 
-    // rotated by the site, current value lives in the embed player bundle
     private val manifestSeed = byteHex(
         "458e5403c40a7333" + "2706df406193dd6b" + "040a2ea97a6bb59b" + "52b294a61006e6ef"
     )
@@ -67,7 +65,6 @@ object GoTakuCrypto {
         return android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING or android.util.Base64.URL_SAFE)
     }
 
-    // sealed body: one version byte, then the gcm iv, then the payload
     private fun isSealed(body: ByteArray): Boolean {
         return body.size > 29 && body[0].toInt() == SEALED_VERSION
     }
@@ -91,7 +88,6 @@ object GoTakuCrypto {
         }
     }
 
-    // the nonce is sealed into the request and keys the response
     fun newNonce(): ByteArray {
         return ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
     }
@@ -128,7 +124,6 @@ object GoTakuCrypto {
         }
     }
 
-    // the first segment bytes are masked with a counter from the url path digest
     fun decryptSegment(data: ByteArray, urlPath: String, keySeed: ByteArray, segmentBytes: Int, rangeStart: Int = 0): ByteArray {
         if (rangeStart >= segmentBytes || segmentBytes <= 0) return data
         val urlId = urlPath.split("/").filter { it.isNotEmpty() }
@@ -149,5 +144,26 @@ object GoTakuCrypto {
             out[i] = (out[i].toInt() xor keystream[j].toInt()).toByte()
         }
         return out
+    }
+
+    fun decryptCaptions(nonce: ByteArray, body: String): String? {
+        return try {
+            val blob = b64Decode(body.trim())
+            val plain = gcmDecrypt(hkdf(manifestSeed, nonce, "captions-resp|v1".toByteArray()), blob.copyOfRange(0, 12), blob.copyOfRange(12, blob.size))
+            org.json.JSONObject(String(plain, Charsets.UTF_8)).optString("vtt").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun nonceFromToken(token: String): ByteArray? {
+        return try {
+            val blob = b64Decode(token)
+            val plain = gcmDecrypt(manifestSeed, blob.copyOfRange(0, 12), blob.copyOfRange(12, blob.size))
+            val nonceText = org.json.JSONObject(String(plain, Charsets.UTF_8)).optString("nonce")
+            if (nonceText.isBlank()) null else b64Decode(nonceText)
+        } catch (_: Exception) {
+            null
+        }
     }
 }

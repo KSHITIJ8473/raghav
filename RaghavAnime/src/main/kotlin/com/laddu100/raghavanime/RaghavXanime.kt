@@ -55,7 +55,6 @@ class RaghavXanime : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         RaghavXanimeApi.refreshDomain()
         mainUrl = RaghavXanimeApi.host()
-        // cloudstream can glue mainUrl in front of the id, only the tail is the ani id
         val aniId = url.substringBefore('?').substringAfterLast('/')
             .takeIf { it.isNotBlank() } ?: return null
         val detail = RaghavXanimeApi.detail(aniId) ?: return null
@@ -85,7 +84,6 @@ class RaghavXanime : MainAPI() {
             }
         }
 
-        // dual audio movies are typed as anime so the sub/dub switcher stays reachable
         val tvType = if (siteType == TvType.AnimeMovie && dubEps.isNotEmpty()) {
             TvType.Anime
         } else {
@@ -106,7 +104,6 @@ class RaghavXanime : MainAPI() {
         }
     }
 
-    // the audio tab rides along in the id so loadLinks only emits matching streams
     private fun episodeData(epId: String, audio: String): String = "$epId|$audio"
 
     override suspend fun loadLinks(
@@ -115,7 +112,6 @@ class RaghavXanime : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // cloudstream can glue mainUrl in front of non http ids, drop it
         val clean = data.removePrefix("$mainUrl/").removePrefix("/")
         val parts = clean.split("|")
         if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) return false
@@ -129,7 +125,6 @@ class RaghavXanime : MainAPI() {
         var anyEmitted = false
 
         for (source in sources) {
-            // tokens are minted per api call so links stay fresh, probe to skip dead cdns
             val master = RaghavXanimeApi.fetchText(source.path) ?: continue
             if (!master.contains("#EXTM3U")) continue
 
@@ -155,7 +150,9 @@ class RaghavXanime : MainAPI() {
                 val seen = HashSet<String>()
                 for (track in source.tracks) {
                     if (!seen.add(track.url)) continue
-                    subtitleCallback.invoke(newSubtitleFile(track.label, track.url))
+                    subtitleCallback.invoke(newSubtitleFile(track.label, track.url) {
+                        headers = playHeaders
+                    })
                 }
             }
         }
@@ -185,7 +182,6 @@ internal object RaghavXanimeApi {
     private const val DEFAULT_HOST = "https://xanime.me"
     private const val API_PATH = "/z2/"
 
-    // the site bundles this string and derives the AES key from it, swap it if they rotate
     private const val OBFUSCATION_SECRET = "xanime-ph25-obfuscation-secret-key-2026"
 
     const val USER_AGENT =
@@ -270,7 +266,6 @@ internal object RaghavXanimeApi {
         return parseBody(resp.text)
     }
 
-    // cloudflare sometimes challenges the app client, fall back to a real webview
     private suspend fun postViaKiller(payload: Map<String, Any>): JSONObject? =
         withContext(Dispatchers.Main) {
             try {
@@ -285,7 +280,6 @@ internal object RaghavXanimeApi {
             }
         }
 
-    // graphql variables are matched by exact name, keep the select key lowercase
     private suspend fun query(query: String, variables: JSONObject): JSONObject? {
         val payload = seal(JSONObject().put("query", query).put("variables", variables))
         var result = post(payload) ?: post(payload)
@@ -491,7 +485,6 @@ internal object RaghavXanimeApi {
         )
     }
 
-    // the first response reports the total page count so long shows need no page walk
     suspend fun episodes(aniId: String): List<EpisodeEntry> {
         val first = episodePage(aniId, 1) ?: return emptyList()
         if (first.pages <= 1) return first.episodes
@@ -600,7 +593,6 @@ internal object RaghavXanimeApi {
         }
     }
 
-    // dub entries often list subs the cdn never hosted, one probe filters those out
     fun tracksAreReal(source: Source): Boolean {
         val first = source.tracks.firstOrNull() ?: return true
         return fetchText(first.url)?.contains("WEBVTT") == true

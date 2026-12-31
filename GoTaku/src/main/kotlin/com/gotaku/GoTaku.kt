@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import okhttp3.Interceptor
 import com.raghav.donation.DonationManager
 
 class GoTaku : MainAPI() {
@@ -76,7 +77,6 @@ class GoTaku : MainAPI() {
         val duration = detail.duration_minutes?.takeIf { it > 0 }
         val rating = detail.age_rating
 
-        // movie types hide the sub dub selector in the player
         val tvType = when (detail.format) {
             "OVA", "ONA", "SPECIAL" -> TvType.OVA
             else -> TvType.Anime
@@ -120,13 +120,14 @@ class GoTaku : MainAPI() {
         }
     }
 
-    // a non numeric label like CAM marks a different cut of the episode
     private fun episodeDisplayName(entry: GoTakuApi.EpisodeEntry): String {
         val base = entry.name?.takeIf { it.isNotBlank() }
             ?: return "Episode ${entry.number ?: entry.label ?: ""}".trim()
         val label = entry.label ?: return base
         return if (base != label && !label.matches(Regex("""\d+"""))) "$base ($label)" else base
     }
+
+    override fun getVideoInterceptor(link: ExtractorLink): Interceptor? = GoTakuProxy.captionsInterceptor()
 
     override suspend fun loadLinks(
         data: String,
@@ -141,10 +142,40 @@ class GoTaku : MainAPI() {
         }
         if (epData.episodeId.isBlank()) return false
 
-        // the sub side of this site is hardsub only
         val trackLabel = if (epData.track == "dub") "Dub" else "Hardsub"
         val embedUrl = GoTakuApi.fetchEmbed(epData.episodeId, epData.track) ?: return false
         val stream = resolveStream(embedUrl) ?: return false
+
+        if (epData.track != "hard_sub") {
+            val seenSubs = HashSet<String>()
+            stream.captions.forEach { entry ->
+                val label = entry.label?.takeIf { it.isNotBlank() } ?: entry.lang ?: return@forEach
+                val lang = entry.lang?.takeIf { it.isNotBlank() }
+                val src = entry.src?.takeIf { it.isNotBlank() }
+                if (src.isNullOrBlank() && lang != null) {
+                    val capToken = GoTakuCrypto.buildManifestPath(GoTakuCrypto.newNonce(), stream.stamp)
+                    val subUrl = "${stream.embedOrigin}/embed/${stream.embedId}/captions/$capToken/$lang"
+                    if (seenSubs.add(subUrl)) {
+                        subtitleCallback.invoke(newSubtitleFile(label, subUrl) {
+                            headers = GoTakuApi.browserHeaders + mapOf(
+                                "Referer" to "${stream.embedOrigin}/",
+                                "Origin" to stream.embedOrigin
+                            )
+                        })
+                    }
+                } else if (src != null) {
+                    val path = src.substringBefore('?').lowercase()
+                    if ((path.endsWith(".txt") || path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".ass")) && seenSubs.add(src)) {
+                        subtitleCallback.invoke(newSubtitleFile(label, src) {
+                            headers = GoTakuApi.browserHeaders + mapOf(
+                                "Referer" to "${stream.embedOrigin}/",
+                                "Origin" to stream.embedOrigin
+                            )
+                        })
+                    }
+                }
+            }
+        }
 
         val qualities = parseQualities(stream.masterPlaylist)
         if (qualities.isEmpty()) {
@@ -175,13 +206,15 @@ class GoTaku : MainAPI() {
 
     class ResolvedStream(
         val proxyUrl: String,
-        val masterPlaylist: String
+        val masterPlaylist: String,
+        val captions: List<GoTakuApi.CaptionEntry> = emptyList(),
+        val embedOrigin: String = "",
+        val stamp: String = "",
+        val embedId: String = ""
     )
 
     private suspend fun resolveStream(embedUrl: String): ResolvedStream? {
         return try {
-            // the api now hands out full urls on its own download domain,
-            // older responses were site relative paths
             val page = if (embedUrl.startsWith("http")) embedUrl else GoTakuApi.site() + embedUrl
             val html = com.lagradost.cloudstream3.app.get(
                 page,
@@ -191,7 +224,6 @@ class GoTaku : MainAPI() {
             val base = Regex("""data-manifest-base="([^"]+)"""").find(html)?.groupValues?.get(1) ?: return null
             val stamp = Regex("""data-manifest-stamp="([^"]+)"""").find(html)?.groupValues?.get(1) ?: return null
 
-            // the cdn refuses the first manifest at times, a retry gets a good token
             var master: String? = null
             var manifest: GoTakuApi.ManifestInfo? = null
             for (attempt in 0 until 3) {
@@ -226,13 +258,18 @@ class GoTaku : MainAPI() {
                 masterUrl = manifest.source
             ) ?: return null
 
-            ResolvedStream(proxyBase, master)
+            val embedOrigin = try {
+                java.net.URI(base).let { "${it.scheme}://${it.host}" }
+            } catch (_: Exception) {
+                GoTakuApi.site()
+            }
+            val embedId = Regex("""/embed/(\d+)/""").find(base)?.groupValues?.get(1) ?: ""
+            ResolvedStream(proxyBase, master, manifest.captions, embedOrigin, manifest.stamp, embedId)
         } catch (_: Exception) {
             null
         }
     }
 
-    // each link pins one variant, the player adds the resolution to the label
     private fun parseQualities(master: String): List<Triple<String, Int, Int>> {
         val lines = master.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
         val out = mutableListOf<Triple<String, Int, Int>>()

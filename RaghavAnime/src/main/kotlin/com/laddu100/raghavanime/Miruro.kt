@@ -9,6 +9,7 @@ import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.ShowStatus
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.addEpisodes
 import com.lagradost.cloudstream3.app
@@ -394,7 +395,9 @@ class Miruro : MainAPI() {
 
             sourcesData.subtitles?.forEach { sub ->
                 if (!sub.url.isNullOrEmpty()) {
-                    subtitleCallback.invoke(SubtitleFile(sub.lang ?: "English", sub.url))
+                    subtitleCallback.invoke(newSubtitleFile(sub.lang ?: "English", sub.url) {
+                        headers = mapOf("Referer" to "$mainUrl/")
+                    })
                 }
             }
 

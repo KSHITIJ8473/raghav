@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
@@ -150,7 +151,9 @@ class RaghavKyren : MainAPI() {
                 val subUrl = sub.url ?: return@forEach
                 if (subUrl.isBlank()) return@forEach
                 val subLabel = sub.label ?: sub.lang ?: "English"
-                subtitleCallback.invoke(SubtitleFile(subLabel, subUrl))
+                subtitleCallback.invoke(newSubtitleFile(subLabel, subUrl) {
+                    headers = mapOf("User-Agent" to browserUA, "Referer" to "$mainUrl/")
+                })
             }
             return found
         } catch (e: Exception) {

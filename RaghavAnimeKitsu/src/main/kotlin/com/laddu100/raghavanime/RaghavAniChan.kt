@@ -7,6 +7,7 @@ import com.fasterxml.jackson.module.kotlin.KotlinModule
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
@@ -63,7 +64,6 @@ class RaghavAniChan : MainAPI() {
         val seenSubs = HashSet<String>()
         val found = AtomicBoolean(false)
 
-        // direct streams go out first, embeds in parallel so a dead host cannot stall the list
         val embeds = ArrayList<Server>()
         for (server in servers) {
             if (server.type.equals("embed", true) && !server.embed.isNullOrBlank()) {
@@ -85,7 +85,9 @@ class RaghavAniChan : MainAPI() {
                 val url = sub.url?.takeIf { it.startsWith("http") } ?: continue
                 val lang = sub.lang ?: "English"
                 if (seenSubs.add(lang)) {
-                    subtitleCallback.invoke(SubtitleFile(lang, url))
+                    subtitleCallback.invoke(newSubtitleFile(lang, url) {
+                        headers = linkHeaders
+                    })
                 }
             }
         }
@@ -165,7 +167,6 @@ class RaghavAniChan : MainAPI() {
         }
     }
 
-    // voe hands out one master plus per quality variants, the master alone is enough
     private suspend fun emitVoeMaster(
         embed: String,
         label: String,
@@ -235,7 +236,6 @@ data class Subtitle(
     @JsonProperty("url") val url: String? = null
 )
 
-// vidhawk proxies third party streams, tickets come from a race endpoint then a play call
 internal object RaghavAniChanVidhawk {
 
     private const val MAIN_URL = "https://vidhawk.buzz"
@@ -320,7 +320,6 @@ internal object RaghavAniChanVidhawk {
         }
     }
 
-    // third party upstreams die for days, one ranged request filters dead mirrors
     private suspend fun streamAlive(url: String, headers: Map<String, String>): Boolean {
         return try {
             val resp = app.get(
@@ -335,7 +334,6 @@ internal object RaghavAniChanVidhawk {
     }
 }
 
-// the download mirrors are pahe.nekostream pages that chain into a kwik file page
 internal object RaghavAniChanKiwi {
 
     private const val USER_AGENT =
@@ -348,7 +346,6 @@ internal object RaghavAniChanKiwi {
     private val formActionRegex = Regex("""action="([^"]+)"""")
     private val formTokenRegex = Regex("""value="([^"]+)"""")
 
-    // returns the playable file and the kwik page it came from, the page is the referer
     suspend fun resolve(paheUrl: String): Pair<String, String>? {
         val kwikUrl = kwikFileUrl(paheUrl) ?: return null
         return kwikSource(kwikUrl, paheUrl)
@@ -416,7 +413,6 @@ internal object RaghavAniChanKiwi {
         return null
     }
 
-    // kwik answers the token POST with a 302 to the file only after a few tries
     private suspend fun postForFile(action: String, token: String, pageUrl: String): Pair<String, String>? {
         repeat(3) {
             try {

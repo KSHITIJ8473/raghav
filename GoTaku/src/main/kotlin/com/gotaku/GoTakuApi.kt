@@ -21,7 +21,6 @@ object GoTakuApi {
 
     private fun api(): String = "${site()}/api/v1"
 
-    // the video cdn rejects anything that does not look like a real browser
     val browserHeaders = mapOf(
         "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept" to "*/*",
@@ -43,7 +42,6 @@ object GoTakuApi {
         return headers
     }
 
-    // the edge returns 426 now and then, one retry clears it
     private suspend fun getBody(url: String, headers: Map<String, String>, attempts: Int = 3): ByteArray? {
         repeat(attempts) { attempt ->
             try {
@@ -62,7 +60,6 @@ object GoTakuApi {
         return null
     }
 
-    // k endpoints answer sealed, callers parse the text into their own type
     private suspend fun fetchText(url: String, k: Boolean = false): String? {
         val fullUrl = if (k) "$url${if (url.contains('?')) '&' else '?'}k=10" else url
         val body = getBody(fullUrl, siteHeaders()) ?: return null
@@ -77,7 +74,16 @@ object GoTakuApi {
         val expiresAt: Long,
         val keySeed: ByteArray,
         val stamp: String,
-        val segmentBytes: Int
+        val segmentBytes: Int,
+        val captions: List<CaptionEntry>
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    class CaptionEntry(
+        val label: String? = null,
+        val lang: String? = null,
+        val src: String? = null,
+        val rev: Long? = null
     )
 
     suspend fun fetchManifest(base: String, stamp: String): ManifestInfo? {
@@ -102,7 +108,8 @@ object GoTakuApi {
                 expiresAt = node.expiresAt,
                 keySeed = seed,
                 stamp = node.stamp ?: stamp,
-                segmentBytes = node.obf?.segmentBytes ?: 0
+                segmentBytes = node.obf?.segmentBytes ?: 0,
+                captions = node.captions.orEmpty()
             )
         } catch (_: Exception) {
             null
@@ -117,7 +124,8 @@ object GoTakuApi {
         val expiresAt: Long = 0,
         val keySeed: String? = null,
         val stamp: String? = null,
-        val obf: Obf? = null
+        val obf: Obf? = null,
+        val captions: List<CaptionEntry>? = null
     ) {
         @JsonIgnoreProperties(ignoreUnknown = true)
         class Obf(val segmentBytes: Int = 0, val version: Int = 0)

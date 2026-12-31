@@ -12,6 +12,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.ShowStatus
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.addDate
 import com.lagradost.cloudstream3.addDubStatus
@@ -218,8 +219,6 @@ class ReAnimeProvider : MainAPI() {
             .replace(Regex("<[^>]+>"), "")
             .trim()
 
-    // playlists from flixcloud arrive masked, the interceptor unwraps them
-    // in flight and ExoPlayer only ever sees plain hls text
     override fun getVideoInterceptor(link: ExtractorLink): okhttp3.Interceptor? =
         FlixStream.interceptorFor(link.url)
 
@@ -265,7 +264,13 @@ class ReAnimeProvider : MainAPI() {
                     any.set(true)
                     if (!embed.hardsub && subsSent.compareAndSet(false, true)) {
                         resolved.subtitles.forEach { sub ->
-                            subtitleCallback.invoke(SubtitleFile(sub.language, sub.url))
+                            if (sub.url.substringBefore('?').lowercase().endsWith(".sup")) return@forEach
+                            subtitleCallback.invoke(newSubtitleFile(sub.language, sub.url) {
+                                headers = mapOf(
+                                    "User-Agent" to FlixStream.USER_AGENT,
+                                    "Referer" to resolved.embedUrl
+                                )
+                            })
                         }
                     }
                     val label = if (embed.hardsub) {

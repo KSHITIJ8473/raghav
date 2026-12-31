@@ -2,6 +2,9 @@ package com.laddu100.raghavanime
 
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Interceptor
 import kotlinx.coroutines.runBlocking
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -19,7 +22,6 @@ import java.util.concurrent.Executors
 
 object GoTakuProxy {
 
-    // evicted sessions only lose their caches, links carry the stream themselves
     private const val CACHED_STREAMS = 200
     private const val HLS_TYPE = "application/vnd.apple.mpegurl"
 
@@ -38,8 +40,6 @@ object GoTakuProxy {
         val keySeed: ByteArray,
         val segmentBytes: Int
     ) {
-        // the cdn sees the embed host as the referring site, it is not
-        // always gotaku.to anymore so take it from the manifest base
         val embedOrigin: String = try {
             URI(manifestBase).host?.let { "https://$it" } ?: GoTakuApi.site()
         } catch (_: Exception) {
@@ -97,7 +97,6 @@ object GoTakuProxy {
     ): String? {
         val port = ensureServerRunning()
         if (port == 0) return null
-        // the id encodes the whole stream, the map below is only a cache
         val id = encodeSession(manifestBase, stamp, token, expiresAt, keySeed, segmentBytes, masterUrl)
         val session = StreamSession(id, manifestBase, stamp, masterUrl, keySeed, segmentBytes)
         session.token = token
@@ -183,7 +182,6 @@ object GoTakuProxy {
         }
     }
 
-    // keep only the chosen variant so the player cannot switch levels
     private fun serveMaster(conn: Socket, session: StreamSession, variantIndex: Int) {
         val body = fetchPlaylist(session, session.masterUrl)
         if (body == null) {
@@ -276,6 +274,30 @@ object GoTakuProxy {
         return line.replaceRange(m.range, """URI="${proxyPath(session, abs, route)}"""")
     }
 
+    fun captionsInterceptor(): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        val path = request.url.encodedPath
+        if (!path.contains("/captions/")) return@Interceptor chain.proceed(request)
+        val response = chain.proceed(request)
+        val body = response.body ?: return@Interceptor response
+        val text = body.string()
+        fun rebuild(content: String, type: String) = response.newBuilder()
+            .body(content.toByteArray(Charsets.UTF_8).toResponseBody(type.toMediaType()))
+            .removeHeader("Content-Encoding")
+            .removeHeader("Content-Length")
+            .build()
+        val fallbackType = body.contentType()?.toString() ?: "application/octet-stream"
+        if (!response.isSuccessful) return@Interceptor rebuild(text, fallbackType)
+        val parts = path.split("/").filter { it.isNotEmpty() }
+        val idx = parts.indexOf("captions")
+        val token = parts.getOrNull(idx + 1)
+        val nonce = token?.let { GoTakuCrypto.nonceFromToken(it) }
+            ?: return@Interceptor rebuild(text, fallbackType)
+        val vtt = GoTakuCrypto.decryptCaptions(nonce, text)
+            ?: return@Interceptor rebuild(text, fallbackType)
+        rebuild(vtt, "text/vtt")
+    }
+
     private fun serveSegment(conn: Socket, session: StreamSession, target: String, range: String?) {
         try {
             val response = runBlocking { app.get(target, headers = cdnHeaders(session)) }
@@ -326,7 +348,6 @@ object GoTakuProxy {
         out.flush()
     }
 
-    // the cdn token sits in the path and expires, refresh fetches a new manifest
     private fun rewriteWithToken(url: String, token: String, expiresAt: Long): String {
         return try {
             val uri = URI(url)

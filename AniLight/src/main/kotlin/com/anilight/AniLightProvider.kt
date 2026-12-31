@@ -340,7 +340,9 @@ class AniLightProvider : MainAPI() {
             if (label.isBlank() || !seen.add(label.lowercase())) return@forEach
             try {
                 subtitleCallback.invoke(
-                    newSubtitleFile(label, AniLightApi.captionsUrl(token))
+                    newSubtitleFile(label, AniLightApi.captionsUrl(token)) {
+                        headers = AniLightApi.streamHeaders()
+                    }
                 )
             } catch (e: Exception) {
                 Log.d(TAG, "subtitle emit: ${e.message}")

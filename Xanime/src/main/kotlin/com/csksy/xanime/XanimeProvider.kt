@@ -87,7 +87,6 @@ class Xanime : MainAPI() {
         return XanimeApi.search(query).mapNotNull { toSearch(it) }
     }
 
-    // the audio tab rides along in the id so loadLinks only emits matching streams
     private fun episodeData(epId: String, audio: String): String = "$epId|$audio"
 
     private fun parseEpisodeData(raw: String): Pair<String, String>? {
@@ -99,7 +98,6 @@ class Xanime : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         XanimeApi.refreshDomain()
         mainUrl = XanimeApi.host()
-        // cloudstream can glue mainUrl in front of the id, only the tail is the ani id
         val aniId = url.substringBefore('?').substringAfterLast('/')
             .takeIf { it.isNotBlank() } ?: return null
         val detail = XanimeApi.detail(aniId) ?: return null
@@ -138,7 +136,6 @@ class Xanime : MainAPI() {
         val tags = ArrayList<String>()
         detail.genres.forEach { tags.add(it.replace('_', ' ').replaceFirstChar { c -> c.uppercase() }) }
 
-        // dual audio movies are typed as anime so the sub/dub switcher stays reachable
         val tvType = if (siteType == TvType.AnimeMovie && dubEps.isNotEmpty()) {
             TvType.Anime
         } else {
@@ -177,7 +174,6 @@ class Xanime : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        // cloudstream can glue mainUrl in front of non http ids, drop it
         val clean = data.removePrefix("$mainUrl/").removePrefix("/")
         val (epId, audio) = parseEpisodeData(clean) ?: return false
         if (epId.isBlank()) return false
@@ -189,7 +185,6 @@ class Xanime : MainAPI() {
         var anyEmitted = false
 
         for (source in sources) {
-            // tokens are minted per api call so links stay fresh, probe to skip dead cdns
             val master = XanimeApi.fetchText(source.path) ?: continue
             if (!master.contains("#EXTM3U")) continue
 
@@ -206,7 +201,6 @@ class Xanime : MainAPI() {
                     type = ExtractorLinkType.M3U8
                 ) {
                     this.headers = playHeaders
-                    // the master playlist carries every resolution as tracks
                     this.quality = Qualities.Unknown.value
                 }
             )
@@ -216,7 +210,9 @@ class Xanime : MainAPI() {
                 val seen = HashSet<String>()
                 for (track in source.tracks) {
                     if (!seen.add(track.url)) continue
-                    subtitleCallback.invoke(newSubtitleFile(track.label, track.url))
+                    subtitleCallback.invoke(newSubtitleFile(track.label, track.url) {
+                        headers = playHeaders
+                    })
                 }
             }
         }

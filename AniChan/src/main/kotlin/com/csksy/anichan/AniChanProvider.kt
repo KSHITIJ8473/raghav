@@ -11,6 +11,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.ShowStatus
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.addDate
 import com.lagradost.cloudstream3.addEpisodes
@@ -104,14 +105,12 @@ class AniChanProvider : MainAPI() {
         val epNumbers = collectEpisodeNumbers(anime, info)
         if (epNumbers.isEmpty()) return null
 
-        // the watch endpoint is the dub source of truth but can lie on a cold cache
         val dubAvailable = info?.dubAvailable == true ||
             anime.selfhost?.cachedDub?.isNotEmpty() == true
 
         val subEps = epNumbers.map { it.toEpisode(anilistId, false, epMeta) }
         val dubEps = if (dubAvailable) epNumbers.map { it.toEpisode(anilistId, true, epMeta) } else emptyList()
 
-        // dual audio movies are typed as anime so the sub/dub switcher stays reachable
         val tvType = when {
             anime.format == "MOVIE" && dubEps.isNotEmpty() -> TvType.Anime
             anime.format == "MOVIE" -> TvType.AnimeMovie
@@ -137,7 +136,6 @@ class AniChanProvider : MainAPI() {
         }
     }
 
-    // the player cannot load unaired episodes, only list the ones already aired
     private fun collectEpisodeNumbers(anime: CatalogItem, info: WatchInfo?): List<Int> {
         val today = todayUtc()
         val eps = sortedSetOf<Int>()
@@ -213,7 +211,6 @@ class AniChanProvider : MainAPI() {
         val seenSubs = HashSet<String>()
         val found = AtomicBoolean(false)
 
-        // direct streams go out first, embeds in parallel so a dead host cannot stall the list
         val embeds = ArrayList<Server>()
         for (server in servers) {
             if (server.type.equals("embed", true) && !server.embed.isNullOrBlank()) {
@@ -234,7 +231,9 @@ class AniChanProvider : MainAPI() {
                 val url = sub.url?.takeIf { it.startsWith("http") } ?: continue
                 val lang = sub.lang ?: "English"
                 if (seenSubs.add(lang)) {
-                    subtitleCallback.invoke(SubtitleFile(lang, url))
+                    subtitleCallback.invoke(newSubtitleFile(lang, url) {
+                        headers = linkHeaders
+                    })
                 }
             }
         }
@@ -306,7 +305,6 @@ class AniChanProvider : MainAPI() {
         return loadExtractor(embed, "$mainUrl/", subtitleCallback, callback)
     }
 
-    // voe hands out one master plus per quality variants, the master alone is enough
     private suspend fun emitVoeMaster(
         embed: String,
         label: String,

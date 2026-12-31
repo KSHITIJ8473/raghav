@@ -1,4 +1,4 @@
-version = 3
+version = 4
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -15,5 +15,5 @@ cloudstream {
         "Movie",
         "TvSeries"
     )
-    iconUrl = "https://hdhub4u.hot/hdhub4ulogo.webp"
+    iconUrl = "https://new19.hdhub4u.cl/wp-content/uploads/2021/05/cropped-cropped-1-1-1-2-1-192x192.png"
 }

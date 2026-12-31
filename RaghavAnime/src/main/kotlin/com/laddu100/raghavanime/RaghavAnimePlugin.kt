@@ -10,10 +10,6 @@ import kotlinx.coroutines.launch
 class RaghavAnimePlugin : Plugin() {
     override fun load(context: Context) {
 
-        Miruro.context = context
-
-        initAnidapCFBypass(context)
-
         RaghavAniChanWeb.init(context)
 
         val api = RaghavAnime()

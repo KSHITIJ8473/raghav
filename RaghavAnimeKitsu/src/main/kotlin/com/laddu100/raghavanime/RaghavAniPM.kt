@@ -215,7 +215,7 @@ class RaghavAniPM : MainAPI() {
         if (!seenUrls.add(url)) return
         if (!seenLabels.add(label.trim().lowercase())) return
         try {
-            subtitleCallback.invoke(newSubtitleFile(label, url) {
+            subtitleCallback.invoke(newSubtitleFile("$label - AniPM", url) {
                 this.headers = subHeaders
             })
         } catch (e: Exception) {
@@ -311,8 +311,6 @@ class RaghavAniPM : MainAPI() {
         )
     }
 
-    // the beta server's single master carries an audio rendition per language,
-    // so one link serves every track and the player picks the audio
     private suspend fun emitBetaServer(
         anilistId: Int,
         episode: Int,
@@ -332,7 +330,6 @@ class RaghavAniPM : MainAPI() {
         if (channel == "dub" && !info.path("dub").asBoolean(false)) return false
         if (channel == "sub" && !info.path("sub").asBoolean(false)) return false
 
-        // /watch/{slug}-{id} flips into /hls/{id}-{slug}/E####/master.m3u8
         val watchPath = info.path("path").asText("").removePrefix("/watch/").takeIf { it.isNotBlank() }
             ?: return false
         val split = watchPath.lastIndexOf('-')
@@ -343,7 +340,6 @@ class RaghavAniPM : MainAPI() {
         val betaId = watchPath.substring(split + 1)
         val masterUrl = "$origin/hls/$betaId-$slug/E${"%04d".format(episode)}/master.m3u8"
 
-        // the beta edge sometimes answers the first hit with a 5xx
         repeat(2) {
             try {
                 val res = app.get(

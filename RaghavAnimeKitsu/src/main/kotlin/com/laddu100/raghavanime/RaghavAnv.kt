@@ -19,8 +19,6 @@ import kotlinx.coroutines.coroutineScope
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 
-// the watch cookie only comes out of a real episode page, this title has
-// been on the site since the start and is not going anywhere
 private const val ANV_SESSION_PAGE = "https://anv.to/anime/one-piece-odmau-episode-1"
 
 private fun anvHeaders(): Map<String, String> = mapOf(
@@ -30,7 +28,6 @@ private fun anvHeaders(): Map<String, String> = mapOf(
 
 private object AnvSession {
 
-    // the server keeps it for a day, ask again a good while before that
     private const val TTL = 20L * 60 * 60 * 1000
 
     @Volatile
@@ -94,7 +91,6 @@ class RaghavAnv : MainAPI() {
         val variants: List<AnvVariant>? = null
     )
 
-    // the api wants the mal slot present even when unknown
     private fun episodeBody(anilistId: Int, episode: Int): okhttp3.RequestBody {
         return mapOf<String, Any?>(
             "anilistId" to anilistId,
@@ -117,7 +113,6 @@ class RaghavAnv : MainAPI() {
         val body = episodeBody(anilistId, episode)
         val res = app.post("$mainUrl/api/episode", headers = apiHeaders(cookie), requestBody = body)
         if (res.code == 403) {
-            // expired mid session, take a new cookie and try once more
             val fresh = AnvSession.ensure(force = true) ?: return null
             val retry = app.post("$mainUrl/api/episode", headers = apiHeaders(fresh), requestBody = body)
             return try {
@@ -158,8 +153,6 @@ class RaghavAnv : MainAPI() {
             if (raw.isBlank()) continue
             val label = source.label?.trim() ?: continue
             val stream = if (raw.startsWith("http")) raw else "$mainUrl$raw"
-            // pear and banana point at the same stream and the player drops a
-            // link whose url repeats, the repeats carry a marker the cdn ignores
             val repeat = seenUrls[stream] ?: 0
             val url = if (repeat == 0) stream else stream + (if ('?' in stream) "&" else "?") + "f=$repeat"
             seenUrls[stream] = repeat + 1
@@ -172,8 +165,6 @@ class RaghavAnv : MainAPI() {
             "Referer" to ANV_SESSION_PAGE
         )
 
-        // one probe per real stream, pear and banana would only fetch the
-        // same playlist twice
         val qualities = coroutineScope {
             pending.map { it.raw }.distinct().map { stream ->
                 async { stream to masterQuality(stream, reqHeaders) }
@@ -201,7 +192,7 @@ class RaghavAnv : MainAPI() {
                 val subUrl = if (src.startsWith("http")) src else "$mainUrl$src"
                 if (seenSubs.add(subUrl)) {
                     subtitleCallback(
-                        newSubtitleFile(trackName(track), subUrl) {
+                        newSubtitleFile("${trackName(track)} - Anv", subUrl) {
                             this.headers = reqHeaders
                         }
                     )
@@ -225,8 +216,6 @@ class RaghavAnv : MainAPI() {
         }
     }
 
-    // the labels bury the region inside parentheses in half a dozen shapes,
-    // the subtitle picker reads better as "Spanish (Spain)" than the raw form
     private val regionKeywords = listOf(
         "brazil" to "(Brazil)",
         "brasil" to "(Brazil)",

@@ -257,8 +257,6 @@ object MegaPlayHelper {
 
         var found = false
         if (masterText != null && audioRenditionRegex.containsMatchIn(masterText)) {
-            // renditions mean the variants are video-only, only the master
-            // carries audio; t= picks the language marked as default
             val best = parseVariants(m3u8, masterText).maxOfOrNull { it.quality ?: 0 }
             callback.invoke(
                 newExtractorLink(source, label, signUrl(withTypeParam(m3u8, audioType)), type = ExtractorLinkType.M3U8) {
@@ -300,7 +298,7 @@ object MegaPlayHelper {
 
         for ((subLabel, subUrl) in subtitles) {
             subtitleCallback.invoke(
-                newSubtitleFile(subLabel, subUrl) {
+                newSubtitleFile("$subLabel - $source", subUrl) {
                     this.headers = playHeaders
                 }
             )

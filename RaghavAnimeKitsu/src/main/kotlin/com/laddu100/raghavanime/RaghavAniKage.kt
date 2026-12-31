@@ -554,7 +554,7 @@ class RaghavAniKage : MainAPI() {
                 val label = sub.label?.takeIf { it.isNotBlank() } ?: lang
                 val subUrl = buildProxyUrl(sub.file, proxy, "stream")
                 if (seenSubs.add(subUrl)) {
-                    subtitleCallback.invoke(newSubtitleFile(label, subUrl) {
+                    subtitleCallback.invoke(newSubtitleFile("$label - AniKage", subUrl) {
                         this.headers = proxyHeaders()
                     })
                 }
@@ -704,8 +704,6 @@ class RaghavAniKage : MainAPI() {
         }
     }
 
-    // providers occasionally point at the wrong file, anything running far
-    // shorter than the episode is different content and gets dropped
     private fun runtimeMatches(durationSeconds: Double?, runtimeMin: Int?): Boolean {
         if (durationSeconds == null || runtimeMin == null || runtimeMin <= 0) return true
         return durationSeconds >= runtimeMin * 60 * 0.55
@@ -735,8 +733,6 @@ class RaghavAniKage : MainAPI() {
             return true
         }
 
-        // variant playlists are linked one by one because codec-less entries in
-        // a master crash the ffmpeg renderer during track selection
         val variants = parseVariants(url, master)
         if (variants.isEmpty()) return false
         if (!runtimeMatches(remotePlaylistDurationSeconds(variants.first().url), runtimeMin)) return false

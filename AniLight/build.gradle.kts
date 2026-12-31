@@ -1,4 +1,4 @@
-version = 7
+version = 8
 
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
@@ -15,5 +15,5 @@ cloudstream {
         "AnimeMovie",
         "OVA"
     )
-    iconUrl = "https://anilight.live/favicon-96x96.png"
+    iconUrl = "https://anilight.live/web-app-manifest-192x192.png"
 }

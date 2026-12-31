@@ -85,7 +85,7 @@ class RaghavAniChan : MainAPI() {
                 val url = sub.url?.takeIf { it.startsWith("http") } ?: continue
                 val lang = sub.lang ?: "English"
                 if (seenSubs.add(lang)) {
-                    subtitleCallback.invoke(newSubtitleFile(lang, url) {
+                    subtitleCallback.invoke(newSubtitleFile("$lang - AniChan", url) {
                         headers = linkHeaders
                     })
                 }

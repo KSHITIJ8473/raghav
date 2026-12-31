@@ -151,7 +151,7 @@ class RaghavKyren : MainAPI() {
                 val subUrl = sub.url ?: return@forEach
                 if (subUrl.isBlank()) return@forEach
                 val subLabel = sub.label ?: sub.lang ?: "English"
-                subtitleCallback.invoke(newSubtitleFile(subLabel, subUrl) {
+                subtitleCallback.invoke(newSubtitleFile("$subLabel - Kyren", subUrl) {
                     headers = mapOf("User-Agent" to browserUA, "Referer" to "$mainUrl/")
                 })
             }

@@ -210,7 +210,7 @@ class Xanime : MainAPI() {
                 val seen = HashSet<String>()
                 for (track in source.tracks) {
                     if (!seen.add(track.url)) continue
-                    subtitleCallback.invoke(newSubtitleFile(track.label, track.url) {
+                    subtitleCallback.invoke(newSubtitleFile("${track.label} - Xanime", track.url) {
                         headers = playHeaders
                     })
                 }

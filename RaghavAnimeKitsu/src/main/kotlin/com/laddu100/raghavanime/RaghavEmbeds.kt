@@ -55,7 +55,7 @@ object RaghavEmbeds {
                     resolvePackedM3u8(embedUrl, referer, label, sourceTag, subtitleCallback, callback)
 
                 host.endsWith("playmogo.com") -> {
-                    passSubtitle(embedUrl, subtitleCallback)
+                    passSubtitle(embedUrl, subtitleCallback, sourceTag)
                     loadExtractor(embedUrl, referer, subtitleCallback, callback)
                 }
 
@@ -91,7 +91,7 @@ object RaghavEmbeds {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        passSubtitle(embedUrl, subtitleCallback)
+        passSubtitle(embedUrl, subtitleCallback, sourceTag)
         val html = fetchEmbedHtml(embedUrl, referer) ?: return false
         val m3u8 = m3u8Regex.find(html)?.value ?: return false
         if (!streamPlayable(m3u8, "https://${hostOf(embedUrl)}/")) {
@@ -116,7 +116,7 @@ object RaghavEmbeds {
         if (!hardsub) {
             resolved.subtitles.forEach { sub ->
                 if (sub.url.substringBefore('?').lowercase().endsWith(".sup")) return@forEach
-                subtitleCallback.invoke(newSubtitleFile(sub.language, sub.url) {
+                subtitleCallback.invoke(newSubtitleFile("${sub.language} - $sourceTag", sub.url) {
                     headers = mapOf(
                         "User-Agent" to FlixStream.USER_AGENT,
                         "Referer" to resolved.embedUrl
@@ -145,7 +145,7 @@ object RaghavEmbeds {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        passSubtitle(embedUrl, subtitleCallback)
+        passSubtitle(embedUrl, subtitleCallback, sourceTag)
         val html = fetchEmbedHtml(embedUrl, referer) ?: return false
         var m3u8 = m3u8Regex.find(html)?.value
         if (m3u8 == null) {
@@ -256,7 +256,7 @@ object RaghavEmbeds {
         return true
     }
 
-    private suspend fun passSubtitle(embedUrl: String, subtitleCallback: (SubtitleFile) -> Unit) {
+    private suspend fun passSubtitle(embedUrl: String, subtitleCallback: (SubtitleFile) -> Unit, sourceTag: String) {
         try {
             val query = URL(embedUrl).query ?: return
             val sub = Regex("""(?:sub|caption_1|c1_file)=([^&]+)""").find(query)?.groupValues?.get(1)
@@ -264,7 +264,7 @@ object RaghavEmbeds {
             val decoded = URLDecoder.decode(sub, "UTF-8")
             val label = Regex("""(?:sub_1|c1_label)=([^&]+)""").find(query)?.groupValues?.get(1)
                 ?.let { URLDecoder.decode(it, "UTF-8") } ?: "English"
-            subtitleCallback.invoke(newSubtitleFile(label, decoded) {
+            subtitleCallback.invoke(newSubtitleFile("$label - $sourceTag", decoded) {
                 headers = mapOf("User-Agent" to USER_AGENT, "Referer" to "https://${hostOf(embedUrl)}/")
             })
         } catch (e: Exception) {

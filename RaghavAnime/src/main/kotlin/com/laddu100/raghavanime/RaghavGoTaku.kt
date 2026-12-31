@@ -157,11 +157,12 @@ class RaghavGoTaku : MainAPI() {
                 val label = entry.label?.takeIf { it.isNotBlank() } ?: entry.lang ?: return@forEach
                 val lang = entry.lang?.takeIf { it.isNotBlank() }
                 val src = entry.src?.takeIf { it.isNotBlank() }
+                val displayLabel = "$label - GoTaku"
                 if (src.isNullOrBlank() && lang != null) {
                     val capToken = GoTakuCrypto.buildManifestPath(GoTakuCrypto.newNonce(), stream.stamp)
                     val subUrl = "${stream.embedOrigin}/embed/${stream.embedId}/captions/$capToken/$lang"
                     if (seenSubs.add(subUrl)) {
-                        subtitleCallback.invoke(newSubtitleFile(label, subUrl) {
+                        subtitleCallback.invoke(newSubtitleFile(displayLabel, subUrl) {
                             headers = GoTakuApi.browserHeaders + mapOf(
                                 "Referer" to "${stream.embedOrigin}/",
                                 "Origin" to stream.embedOrigin
@@ -171,7 +172,7 @@ class RaghavGoTaku : MainAPI() {
                 } else if (src != null) {
                     val path = src.substringBefore('?').lowercase()
                     if ((path.endsWith(".txt") || path.endsWith(".vtt") || path.endsWith(".srt") || path.endsWith(".ass")) && seenSubs.add(src)) {
-                        subtitleCallback.invoke(newSubtitleFile(label, src) {
+                        subtitleCallback.invoke(newSubtitleFile(displayLabel, src) {
                             headers = GoTakuApi.browserHeaders + mapOf(
                                 "Referer" to "${stream.embedOrigin}/",
                                 "Origin" to stream.embedOrigin

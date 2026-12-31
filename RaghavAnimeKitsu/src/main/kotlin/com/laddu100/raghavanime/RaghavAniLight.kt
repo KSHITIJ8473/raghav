@@ -275,7 +275,7 @@ class RaghavAniLight : MainAPI() {
             if (label.isBlank() || !seen.add(label.lowercase())) return@forEach
             try {
                 subtitleCallback.invoke(
-                    newSubtitleFile(label, RaghavAniLightApi.captionsUrl(token)) {
+                    newSubtitleFile("$label - AniLight", RaghavAniLightApi.captionsUrl(token)) {
                         headers = RaghavAniLightApi.streamHeaders()
                     }
                 )

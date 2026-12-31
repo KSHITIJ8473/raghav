@@ -265,7 +265,7 @@ class ReAnimeProvider : MainAPI() {
                     if (!embed.hardsub && subsSent.compareAndSet(false, true)) {
                         resolved.subtitles.forEach { sub ->
                             if (sub.url.substringBefore('?').lowercase().endsWith(".sup")) return@forEach
-                            subtitleCallback.invoke(newSubtitleFile(sub.language, sub.url) {
+                            subtitleCallback.invoke(newSubtitleFile("${sub.language} - ReAnime", sub.url) {
                                 headers = mapOf(
                                     "User-Agent" to FlixStream.USER_AGENT,
                                     "Referer" to resolved.embedUrl

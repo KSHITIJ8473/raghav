@@ -64,8 +64,6 @@ class RaghavAnime : MainAPI() {
 
     private val loadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // one loading pass per episode, shared by every player open of that
-    // episode so the sources are not cancelled and restarted on re-entry
     private class SourcePass(val key: String, val start: Long) {
         val links = ConcurrentLinkedQueue<ExtractorLink>()
         val subs = ConcurrentLinkedQueue<SubtitleFile>()
@@ -265,7 +263,6 @@ class RaghavAnime : MainAPI() {
         homeBatchMedia()
     }
 
-    // one request fills every shelf, later shelves read it from memory
     private suspend fun homeBatchMedia(): Map<String, List<AniListMedia>>? {
         val fresh = homeBatch?.takeIf { System.currentTimeMillis() - homeBatchAt < 3 * 60 * 1000L }
         if (fresh != null) return fresh
@@ -292,8 +289,6 @@ class RaghavAnime : MainAPI() {
         }
     }
 
-    // every custom poster costs one ani.zip lookup, resolve the row in
-    // parallel and keep the anilist cover when the feature is off or fails
     private suspend fun buildRowItems(mediaList: List<AniListMedia>): List<SearchResponse> =
         coroutineScope {
             mediaList.map { media ->
@@ -672,8 +667,6 @@ class RaghavAnime : MainAPI() {
             }
         }
 
-        // everything the pass emits is kept so a later open of the episode
-        // gets the whole set replayed instead of re-resolving every source
         val callback: (ExtractorLink) -> Unit = { link ->
             pass.links.add(link)
             rawCallback(link)
@@ -684,30 +677,12 @@ class RaghavAnime : MainAPI() {
         }
 
         val sources = listOf<Pair<String, suspend () -> Unit>>(
-            "Miruro" to {
-                if (aniId > 0) {
-                    val epData = SourceCache.episodeData("Miruro", animeKey, isDub, episode) {
-                        resolveMiruro(aniId, episode, isDub)
-                    }
-                    if (epData != null) {
-                        Miruro().loadLinks(epData, false, subs, callback)
-                    }
-                }
-            },
             "AniSuge" to {
                 val epData = SourceCache.episodeData("AniSuge", animeKey, isDub, episode) {
                     resolveAniSuge(searchTitles, targetTitles, episode, isDub, linkData.year)
                 }
                 if (epData != null) {
                     AniSugeProvider().loadLinks(epData, false, subs, callback)
-                }
-            },
-            "AniWaves" to {
-                val epData = SourceCache.episodeData("AniWaves", animeKey, isDub, episode) {
-                    resolveAniWaves(searchTitles, targetTitles, episode, isDub)
-                }
-                if (epData != null) {
-                    AniWaves().loadLinks(epData, false, subs, callback)
                 }
             },
             "AniKage" to {
@@ -740,25 +715,9 @@ class RaghavAnime : MainAPI() {
                     RaghavGoTaku().loadLinks(epData, false, subs, callback)
                 }
             },
-            "Anidap" to {
-                if (aniId > 0) {
-                    val anidap = RaghavAnidap()
-                    anidap.loadLinksByAnilistId(aniId, episode, isDub, subs, callback)
-                }
-            },
             "AniPM" to {
                 val anipm = RaghavAniPM()
                 anipm.loadLinksByAnilistId(aniId, title, jpTitle, episode, isDub, subs, callback)
-            },
-            "AniNami" to {
-                if (aniId > 0) {
-                    val epData = SourceCache.episodeData("AniNami", animeKey, isDub, episode) {
-                        resolveAniNami(aniId, episode, isDub)
-                    }
-                    if (epData != null) {
-                        RaghavAniNami().loadLinks(epData, false, subs, callback)
-                    }
-                }
             },
             "AniChan" to {
                 if (aniId > 0) {
@@ -820,11 +779,8 @@ class RaghavAnime : MainAPI() {
             pass.subs.forEach(subtitleCallback)
         }
 
-        // the player only collects links while this call is open, so it stays
-        // up for the full pass and every source gets its turn
         val finished = withTimeoutOrNull(MAX_SOURCE_WAIT_MS) { pass.job?.join() }
         if (finished == null) {
-            // stop the leftover source work from burning cpu once the wait is over
             pass.job?.cancel()
         }
 
@@ -866,8 +822,6 @@ class RaghavAnime : MainAPI() {
             return
         }
 
-        // a quick failure with nothing emitted is usually a dropped connection,
-        // so it gets exactly one retry before giving the slot back
         delay(750)
         var retryFailure: Throwable? = null
         val retryOk = withTimeoutOrNull(PER_SOURCE_BUDGET_MS) {
@@ -972,7 +926,6 @@ class RaghavAnime : MainAPI() {
                 for (isDub in listOf(false, true)) {
                     if (!isActive) return@inBackground
                     val tasks = mutableListOf<suspend () -> Unit>(
-                        { warmSource("AniWaves", key, isDub) { resolveAniWaves(titles, targets, null, isDub)?.episodes } },
                         { warmSource("2DHive", key, isDub) { resolveTwoDHive(titles, targets, null, isDub, year)?.episodes } },
                         { warmSource("AniKoto", key, isDub) { resolveAniKoto(titles, targets, null, isDub, year)?.episodes } },
                         { warmSource("GoTaku", key, isDub) { resolveGoTaku(titles, targets, null, isDub, year)?.episodes } },
@@ -981,25 +934,12 @@ class RaghavAnime : MainAPI() {
                         { warmSource("AniLight", key, isDub) { resolveAniLight(aniId, titles, targets, null, isDub, year)?.episodes } }
                     )
                     if (aniId > 0) {
-                        tasks.add { warmSource("AniNami", key, isDub) { resolveAniNami(aniId, null, isDub)?.episodes } }
                         if (warmWebViews) tasks.add { RaghavAniChan().warm() }
                     }
                     RaghavPerf.runLimitedAsync(RaghavPerf.prefetchConcurrency(), tasks)
                 }
             }
         }
-    }
-
-    private suspend fun resolveMiruro(anilistId: Int, episode: Int?, isDub: Boolean): SourceCache.Match? {
-        val miruro = Miruro()
-        val loadResult = miruro.load("${miruro.mainUrl}/info/$anilistId") as? com.lagradost.cloudstream3.AnimeLoadResponse ?: return null
-        return matchFrom(loadResult, episode, isDub)
-    }
-
-    private suspend fun resolveAniNami(anilistId: Int, episode: Int?, isDub: Boolean): SourceCache.Match? {
-        val aniNami = RaghavAniNami()
-        val loadResult = aniNami.load("${aniNami.mainUrl}/anime/$anilistId") as? com.lagradost.cloudstream3.AnimeLoadResponse ?: return null
-        return matchFrom(loadResult, episode, isDub)
     }
 
     private fun matchFrom(loadResult: com.lagradost.cloudstream3.AnimeLoadResponse, episode: Int?, isDub: Boolean): SourceCache.Match? {
@@ -1044,8 +984,6 @@ class RaghavAnime : MainAPI() {
         val cleanedTargets = targets.map { cleanTitle(it) }
         val targetSeasonNum = targets.firstNotNullOfOrNull { extractSeasonNumber(it) }
 
-        // gotaku lists every season as its own title, so an entry from
-        // another season must never answer for this one
         val searches = if (titles.isEmpty()) {
             emptyList()
         } else {
@@ -1119,7 +1057,6 @@ class RaghavAnime : MainAPI() {
             sourceTag = "Xanime")
     }
 
-    // anilight indexes anilist ids, an exact id hit beats any title scoring
     private suspend fun resolveAniLight(aniId: Int, titles: List<String>, targets: List<String>, episode: Int?, isDub: Boolean, year: Int?): SourceCache.Match? {
         val anilight = RaghavAniLight()
         if (aniId > 0) {
@@ -1150,73 +1087,6 @@ class RaghavAnime : MainAPI() {
             sourceTag = "AniLight")
     }
 
-    private suspend fun resolveAniWaves(titles: List<String>, targets: List<String>, episode: Int?, isDub: Boolean): SourceCache.Match? {
-        val aniWaves = AniWaves()
-        val cleanedTargets = targets.map { cleanTitle(it) }
-
-        // both aliases are searched together so one slow call cannot stall the source
-        val searches = if (titles.isEmpty()) {
-            emptyList()
-        } else {
-            coroutineScope {
-                titles.map { t ->
-                    async {
-                        searchTitle(t) { q -> aniWaves.search(q) }
-                    }
-                }.awaitAll()
-            }
-        }
-        val anySearchFailed = searches.any { it == null }
-
-        data class Wave(val score: Int, val result: SearchResponse)
-        val candidates = mutableListOf<Wave>()
-        for (searchResults in searches) {
-            for (r in searchResults.orEmpty()) {
-                val score = titleMatchScore(cleanTitle(r.name), cleanedTargets)
-                if (score > 0) candidates.add(Wave(score, r))
-            }
-        }
-        val ordered = candidates
-            .distinctBy { it.result.url }
-            .sortedByDescending { it.score }
-
-        var fallback: Map<Int, String>? = null
-        var loadTried = 0
-        var openedAny = false
-        // exact names first, close names follow when no exact one carried the episode
-        for (tier in 2 downTo 1) {
-            for (cand in ordered) {
-                if (cand.score != tier) continue
-                loadTried++
-                val loadResult = try {
-                    aniWaves.load(cand.result.url) as? com.lagradost.cloudstream3.AnimeLoadResponse
-                } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    null
-                } ?: continue
-                openedAny = true
-                val epList = if (isDub) {
-                    loadResult.episodes?.get(DubStatus.Dubbed)?.takeIf { it.isNotEmpty() }
-                        ?: loadResult.episodes?.get(DubStatus.Subbed)
-                } else {
-                    loadResult.episodes?.get(DubStatus.Subbed)
-                }
-                val map = episodeMap(epList) ?: continue
-                if (fallback == null) fallback = map
-                if (episode == null || map.containsKey(episode)) {
-                    return SourceCache.Match(map, episode != null)
-                }
-            }
-        }
-        if (fallback != null) return SourceCache.Match(fallback, false)
-        // nothing opened although matches existed, or an alias search never
-        // answered: treat it as a hiccup so the title is not remembered as absent
-        if ((loadTried > 0 && !openedAny) || anySearchFailed) {
-            throw IllegalStateException("AniWaves is unreachable right now")
-        }
-        return null
-    }
-
     private fun titleMatchScore(cleaned: String, cleanedTargets: List<String>): Int {
         if (cleaned.isBlank()) return 0
         if (cleanedTargets.contains(cleaned)) return 2
@@ -1224,7 +1094,6 @@ class RaghavAnime : MainAPI() {
         return 0
     }
 
-    // some sites cannot find "Title: Subtitle" or a long romaji, a shorter ask saves them
     private fun searchFallbacks(title: String): List<String> {
         val out = mutableListOf<String>()
         val base = title.substringBefore(':').trim()
@@ -1284,7 +1153,6 @@ class RaghavAnime : MainAPI() {
 
         data class Candidate(val combinedScore: Int, val titleScore: Int, val result: SearchResponse, val seasonMatches: Boolean)
 
-        // every alias is searched at once so a slow site does not stall the rest
         val searches = if (searchTitles.isEmpty()) {
             emptyList()
         } else {
@@ -1329,10 +1197,6 @@ class RaghavAnime : MainAPI() {
         var deferredFallback: Map<Int, String>? = null
         var loadTried = 0
         var openedAny = false
-        // exact names carry the episode, close names only step in when no exact
-        // one did, so a site that spells the title differently still loads.
-        // with strictSeason, season matching entries go first in both tiers;
-        // the rest are still opened afterwards, but never returned as a hit
         phaseLoop@ for (matchedPhase in listOf(true, false)) {
             for (tier in 2 downTo 1) {
                 for (cand in ordered) {
@@ -1369,8 +1233,6 @@ class RaghavAnime : MainAPI() {
 
         if (fallback != null) return SourceCache.Match(fallback, false)
         if (deferredFallback != null && episode != null) return SourceCache.Match(deferredFallback, false)
-        // nothing opened although matches existed, or an alias search never
-        // answered: treat it as a hiccup so the title is not remembered as absent
         if ((loadTried > 0 && !openedAny) || anySearchFailed) {
             throw IllegalStateException("$sourceTag is unreachable right now")
         }

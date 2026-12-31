@@ -1,4 +1,4 @@
-version = 18
+version = 19
 
 android {
     buildFeatures {
@@ -16,5 +16,5 @@ cloudstream {
     authors = listOf("raghav,phisher,csksy")
     status = 1
     tvTypes = listOf("Movie", "TvSeries", "Anime")
-    iconUrl = "https://m1.multimovies.courses/assets/img/logo.png"
+    iconUrl = "https://m1.multimovies.living/assets/img/brand/logo-20261218-043311-0e38c2.webp"
 }

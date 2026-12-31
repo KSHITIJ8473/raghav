@@ -340,7 +340,7 @@ class AniLightProvider : MainAPI() {
             if (label.isBlank() || !seen.add(label.lowercase())) return@forEach
             try {
                 subtitleCallback.invoke(
-                    newSubtitleFile(label, AniLightApi.captionsUrl(token)) {
+                    newSubtitleFile("$label - AniLight", AniLightApi.captionsUrl(token)) {
                         headers = AniLightApi.streamHeaders()
                     }
                 )

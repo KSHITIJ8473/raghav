@@ -1,5 +1,6 @@
 package com.laddu100
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.HomePageResponse
@@ -28,6 +29,7 @@ import com.lagradost.cloudstream3.LoadResponse.Companion.addMalId
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import com.raghav.donation.DonationManager
 
@@ -90,7 +92,6 @@ class AniPMProvider : MainAPI() {
         return newHomePageResponse(sectionName, list, hasNext = res?.hasNextPage == true)
     }
 
-    // unclaimed releases ride a 1_000_000 id offset, the series endpoint only answers to the anilist id
     private fun usableId(id: Int?, anilistId: String?): Int? {
         if (id == null) return null
         if (id >= 1_000_000) return anilistId?.toIntOrNull() ?: id
@@ -150,8 +151,6 @@ class AniPMProvider : MainAPI() {
         val mixedNumbers = expandRanges(filler?.mixed)
         val packages = AniPMApi.packages(series.anilistId)
 
-        // the bootstrap call wants the id the series response names, which is
-        // not the url id when an offset id had to be retried
         val seriesId = series.id ?: id
 
         fun episodeData(number: Int, dub: Boolean): String {
@@ -249,7 +248,6 @@ class AniPMProvider : MainAPI() {
                 subtitleCallback, callback
             )
         }
-        // burned in subtitle channel, only a handful of titles carry it
         if (hardAvailable) {
             tasks.add {
                 emitSettlar(
@@ -291,10 +289,10 @@ class AniPMProvider : MainAPI() {
         if (!seenUrls.add(url)) return
         if (!seenLabels.add(label.trim().lowercase())) return
         try {
-            subtitleCallback.invoke(newSubtitleFile(label, url) {
+            subtitleCallback.invoke(newSubtitleFile("$label - AniPM", url) {
                 this.headers = headers
             })
-        } catch (_: Exception) {}
+        } catch (e: Exception) { if (e is CancellationException) throw e; Log.d("AniPM", "subtitle emit: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun emitSettlar(
@@ -341,8 +339,6 @@ class AniPMProvider : MainAPI() {
         return true
     }
 
-    // the beta server's single master carries an audio rendition per language,
-    // so one link serves every track and the player picks the audio
     private suspend fun emitBetaServer(
         anilistId: String,
         episode: Int,
@@ -356,7 +352,6 @@ class AniPMProvider : MainAPI() {
         if (channel == "dub" && info.dub != true) return false
         if (channel == "sub" && info.sub != true) return false
 
-        // /watch/{slug}-{id} flips into /hls/{id}-{slug}/E####/master.m3u8
         val watchPath = info.path?.removePrefix("/watch/")?.takeIf { it.isNotBlank() } ?: return false
         val split = watchPath.lastIndexOf('-')
         if (split <= 0) return false
@@ -398,7 +393,6 @@ class AniPMProvider : MainAPI() {
         if (backupEmbed?.available == true) {
             backupEmbed.url?.takeIf { it.startsWith("http") }?.let { candidates.add(it) }
         }
-        // megaplay also serves ani and mal style addresses when the site lists no backup
         if (anilistId.isNotBlank()) {
             candidates.add("https://megaplay.buzz/stream/ani/$anilistId/$episode/$channel")
         }

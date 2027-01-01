@@ -446,6 +446,9 @@ internal object MoviesLinkBdSite {
         callback: (ExtractorLink) -> Unit
     ) {
         try {
+            if (type == ExtractorLinkType.VIDEO && !url.contains("pixeldrain") &&
+                !PlayNet.servesFile(url, headers)
+            ) return
             callback(
                 newExtractorLink(
                     "[${PlayLabels.siteName("movielinkbd")}]",

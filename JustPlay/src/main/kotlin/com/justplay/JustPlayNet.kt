@@ -12,14 +12,22 @@ import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.nicehttp.NiceResponse
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 internal const val PLAY_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -572,6 +580,177 @@ internal object PlayNet {
             if (target.startsWith("http")) return target
             val unbased = runCatching { base64Decode(target) }.getOrNull() ?: target
             return unbased.trim().takeIf { it.startsWith("http") } ?: target.ifBlank { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private val refusedCodes = setOf(401, 403, 404, 410, 451)
+    private val transferItRegex = Regex("""(?i)transfer\.it/t/([A-Za-z0-9_-]+)""")
+    private val leechHosts = listOf("video-plex", "video-leech", "video-seed")
+
+    fun isTransferIt(url: String): Boolean = transferItRegex.containsMatchIn(url)
+
+    fun unwrapLocalUrlParam(raw: String): String {
+        for (key in listOf("link=", "url=")) {
+            val idx = raw.indexOf(key)
+            if (idx < 0) continue
+            var value = raw.substring(idx + key.length).substringBefore('&').substringBefore('#')
+            if (value.startsWith("http%3A", true) || value.startsWith("https%3A", true)) {
+                value = try {
+                    java.net.URLDecoder.decode(value, "UTF-8")
+                } catch (_: Exception) {
+                    value
+                }
+            }
+            if (value.startsWith("http")) return value
+        }
+        return raw
+    }
+
+    suspend fun servesFile(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        referer: String? = null
+    ): Boolean {
+        if (!url.startsWith("http")) return false
+        if (url in verifiedUrls) return true
+        return verifyGate.withPermit {
+            if (url in verifiedUrls) return@withPermit true
+            val merged = if (referer != null && headers.keys.none { it.equals("Referer", true) }) {
+                headers + mapOf("Referer" to referer)
+            } else {
+                headers
+            }
+            var code: Int? = null
+            try {
+                val h = merged.toMutableMap()
+                h["Range"] = "bytes=0-0"
+                val res = app.get(url, headers = h, timeout = 8L)
+                code = res.code
+                res.close()
+            } catch (_: Exception) {}
+            val refused = code != null && code in refusedCodes
+            if (!refused && code != null && code in 200..399) {
+                if (verifiedUrls.size > 600) verifiedUrls.clear()
+                verifiedUrls.add(url)
+            }
+            !refused
+        }
+    }
+
+    suspend fun servesMedia(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        referer: String? = null
+    ): Boolean {
+        if (!url.startsWith("http")) return false
+        return try {
+            val h = headers.toMutableMap()
+            if (referer != null && h.keys.none { it.equals("Referer", true) }) h["Referer"] = referer
+            h["Range"] = "bytes=0-0"
+            val res = app.get(url, headers = h, timeout = 8L)
+            val type = res.headers["content-type"]?.lowercase().orEmpty()
+            val ok = res.code in 200..399 && type.isNotBlank() &&
+                listOf("text/html", "text/plain", "application/json").none { type.contains(it) }
+            res.close()
+            ok
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun resolveTransferIt(url: String, fileName: String?): String? = withContext(Dispatchers.IO) {
+        val id = transferItRegex.find(url)?.groupValues?.get(1) ?: return@withContext null
+        try {
+            val client = app.baseClient.newBuilder().callTimeout(12, TimeUnit.SECONDS).build()
+            val media = "application/json; charset=utf-8".toMediaTypeOrNull()
+            fun call(body: String): String {
+                val req = Request.Builder()
+                    .url("https://g.api.mega.co.nz/cs?x=$id&bc=1")
+                    .header("User-Agent", PLAY_UA)
+                    .post(body.toRequestBody(media))
+                    .build()
+                client.newCall(req).execute().use { r -> return r.body?.string().orEmpty() }
+            }
+            val nodes = JSONArray(call("""[{"a":"f","c":1,"r":1}]"""))
+                .optJSONObject(0)?.optJSONArray("f") ?: return@withContext null
+            var handle: String? = null
+            for (i in 0 until nodes.length()) {
+                val node = nodes.optJSONObject(i) ?: continue
+                if (node.optInt("t", 1) == 0) {
+                    handle = node.optString("h")
+                    break
+                }
+            }
+            val file = handle?.takeIf { it.isNotBlank() } ?: return@withContext null
+            val dl = JSONArray(call("""[{"a":"g","n":"$file","pt":1,"g":1,"ssl":1}]"""))
+                .optJSONObject(0)?.optString("g")?.takeIf { it.startsWith("http") }
+                ?: return@withContext null
+            dl
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun completeHubHref(elementId: String, href: String, html: String): String {
+        if (href.isBlank() || !href.startsWith("http") || elementId.isBlank()) return href
+        val m = Regex(
+            """getElementById\(\s*["']${Regex.escape(elementId)}["']\s*\)\s*;?\s*""" +
+                """(?:if\s*\(([^;{]*?)\)\s*)?\w+\.href\s*\+=\s*["']([^"']*)["']\s*\+\s*new Date\(\)\.(getTime|getMinutes)\(\)"""
+        ).find(html) ?: return href
+        val excluded = Regex("""!\s*\w+\.href\.includes\(\s*["']([^"']+)["']\s*\)""")
+            .find(m.groupValues[1])?.groupValues?.get(1)
+        if (excluded != null && href.contains(excluded, ignoreCase = true)) return href
+        val now = System.currentTimeMillis()
+        val stamp = if (m.groupValues[3] == "getTime") now
+        else Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.MINUTE)
+        return href + m.groupValues[2] + stamp
+    }
+
+    fun scriptedHref(elementId: String, href: String, html: String): String {
+        if (elementId.isBlank()) return href
+        val m = Regex("""document\.getElementById\(\s*["']${Regex.escape(elementId)}["']\s*\)\s*;?\s*\w*\.?href\s*=\s*([^;]+)""")
+            .find(html) ?: return href
+        val expr = m.groupValues[1].trim().trim('"', '\'').trim()
+        if (expr.startsWith("http")) return expr
+        val value = Regex("""(?:var|let|const)\s+${Regex.escape(expr)}\s*=\s*["']([^"']+)["']""")
+            .find(html)?.groupValues?.get(1)?.takeIf { it.startsWith("http") } ?: return href
+        return value
+    }
+
+    suspend fun resolveInstant(url: String, referer: String?): String? {
+        return try {
+            val hop = app.get(url, headers = headers(referer), allowRedirects = false, timeout = 10L)
+            val loc = hop.headers["location"]?.trim()
+            hop.close()
+            val decoded = loc?.let { l ->
+                Regex("""[?&]url=([^&]+)""").find(l)?.groupValues?.get(1)?.let {
+                    try {
+                        java.net.URLDecoder.decode(it, "UTF-8")
+                    } catch (_: Exception) {
+                        it
+                    }
+                } ?: unwrapLocalUrlParam(l)
+            }?.takeIf { it.startsWith("http") } ?: return null
+            val host = hostOf(decoded)
+            if (leechHosts.none { host.contains(it) }) return decoded
+            val page = app.get(decoded, headers = browserHeaders(url), timeout = 12L).text
+            val keys = Regex("""["']?keys["']?\s*[:=]\s*["']([^"']+)["']""").find(page)?.groupValues?.get(1).orEmpty()
+            val token = Regex("""["']?x-token["']?\s*[:=]\s*["']([^"']+)["']""").find(page)?.groupValues?.get(1).orEmpty()
+            val base = getBaseUrl(decoded)
+            val res = app.post(
+                "$base/api",
+                headers = mapOf("User-Agent" to PLAY_UA, "keys" to keys, "x-token" to token, "Referer" to "$base/"),
+                json = mapOf("keys" to keys, "x-token" to token),
+                timeout = 15L
+            )
+            val direct = try {
+                JSONObject(res.text).optString("url")
+            } catch (_: Exception) {
+                ""
+            }.trim().trimStart('/')
+            if (direct.isBlank()) decoded else if (direct.startsWith("http")) direct else "https://$direct"
         } catch (_: Exception) {
             null
         }

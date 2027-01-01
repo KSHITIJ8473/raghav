@@ -18,7 +18,7 @@ internal object MoviesDriveSite {
     private const val DOMAIN_REGISTRY =
         "https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json"
 
-    private val driveLink = Regex("hubcloud|gdflix|gdlink", RegexOption.IGNORE_CASE)
+    private val driveLink = Regex("hubcloud|gdflix|gdlink|vcloud", RegexOption.IGNORE_CASE)
     private val packText = Regex("""(?i)\b(zip|rar|7z|batch)\b""")
 
     @Volatile

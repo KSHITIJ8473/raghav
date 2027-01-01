@@ -718,6 +718,9 @@ internal object PlayTmfSources {
         val abs = absolute(link, base)
         return try {
             when {
+                PlayNet.isTransferIt(abs) || text.contains("mgt") ->
+                    PlayNet.resolveTransferIt(abs, null)?.let { listOf(Stream("MGT Server", it, ExtractorLinkType.VIDEO)) }
+                        ?: emptyList()
                 text.contains("fslv2") -> listOf(Stream("FSLv2", abs, ExtractorLinkType.VIDEO))
                 text.contains("fsl") -> listOf(Stream("FSL Server", abs, ExtractorLinkType.VIDEO))
                 text.contains("buzzserver") -> {
@@ -813,7 +816,12 @@ internal object PlayTmfSources {
                         }
                         for (s in streams) {
                             if (!s.url.startsWith("http")) continue
-                            if (!PlayNet.alive(s.url, s.type, s.headers)) continue
+                            val usable = if (s.type == ExtractorLinkType.VIDEO) {
+                                PlayNet.servesFile(s.url, s.headers)
+                            } else {
+                                PlayNet.alive(s.url, s.type, s.headers)
+                            }
+                            if (!usable) continue
                             val name = PlayLabels.buildLabel("themoviesflix", s.name, info)
                             callback.invoke(
                                 ExtractorLink(

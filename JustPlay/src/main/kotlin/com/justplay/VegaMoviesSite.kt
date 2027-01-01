@@ -322,11 +322,13 @@ internal object VegaMoviesSite {
         ""
     }
 
-    private fun directServer(href: String): List<Server> {
+    private suspend fun directServer(href: String): List<Server> {
         val h = href.lowercase()
         return when {
             h.contains(".r2.cloudflarestorage.com") -> listOf(Server("FSLv2", href))
             h.contains(".r2.dev") -> listOf(Server("FSL", href))
+            h.contains("transfer.it/t/") ->
+                PlayNet.resolveTransferIt(href, null)?.let { listOf(Server("MGT Server", it)) } ?: emptyList()
             h.contains("pixeldrain") -> listOf(Server("PixelDrain", pixelApi(href)))
             else -> emptyList()
         }
@@ -374,6 +376,7 @@ internal object VegaMoviesSite {
         val h = href.lowercase()
         return when {
             low.contains("fslv2") || low.contains("fsl v2") || low.contains("fsl2") -> "FSLv2"
+            low.contains("mgt") || h.contains("transfer.it") -> "MGT Server"
             low.contains("fsl") -> "FSL"
             low.contains("pixelserver") || low.contains("pixel server") || low.contains("pixeldrain") -> "PixelDrain"
             low.contains("gofile") -> "GoFile"
@@ -420,6 +423,7 @@ internal object VegaMoviesSite {
             "10Gbps" -> gpdlDirect(href)?.let { out.add(Server(name, it)) }
             "GoFile" -> gofileDirect(href)?.let { out.add(Server(name, it)) }
             "PixelDrain" -> out.add(Server(name, pixelApi(href)))
+            "MGT Server" -> PlayNet.resolveTransferIt(href, null)?.let { out.add(Server(name, it)) }
             else -> out.add(Server(name, href))
         }
     }
@@ -709,17 +713,14 @@ internal object VegaMoviesSite {
             val claimed = ConcurrentHashMap.newKeySet<String>()
             val seenUrls = ConcurrentHashMap.newKeySet<String>()
 
-            val trustedCdn = Regex(
-                """(?i)\.r2\.dev|\.r2\.cloudflarestorage\.com|pixeldrain\.dev/api|""" +
-                    """googleusercontent\.com"""
-            )
+            val trustedCdn = Regex("""(?i)pixeldrain\.dev/api|googleusercontent\.com""")
 
             suspend fun offer(server: Server, tier: Int, info: String, dv: Boolean) {
                 if (!seenUrls.add(server.url)) return
                 val key = "${server.name}|$tier|${if (dv) "dv" else ""}"
                 if (key in claimed) return
                 if (!trustedCdn.containsMatchIn(server.url) &&
-                    !PlayNet.alive(server.url, ExtractorLinkType.VIDEO)
+                    !PlayNet.servesFile(server.url)
                 ) return
                 if (claimed.add(key)) {
                     callback(

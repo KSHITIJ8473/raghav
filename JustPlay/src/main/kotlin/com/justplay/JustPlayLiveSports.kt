@@ -265,9 +265,9 @@ object LiveSports {
         .build()
 
     private val DOMAIN_URLS = listOf(
-        "https://kshitij8473.github.io/plugin-domains/domains.json",
-        "https://raw.githubusercontent.com/KSHITIJ8473/plugin-domains/main/domains.json",
-        "https://cdn.jsdelivr.net/gh/KSHITIJ8473/plugin-domains@main/domains.json"
+        "https://cdn.statically.io/gh/phisher98/TVVVV/main/domains.json",
+        "https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json",
+        "https://cdn.jsdelivr.net/gh/phisher98/TVVVV@main/domains.json"
     )
 
     private suspend fun baseUrlFromDomains(): String? {

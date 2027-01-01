@@ -19,8 +19,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.MultipartBody
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.jsoup.nodes.Document
+import java.util.concurrent.atomic.AtomicInteger
 
 class PlayHubCloud : ExtractorApi() {
     override val name = "Hub-Cloud"
@@ -60,6 +66,166 @@ class PlayHubCloud : ExtractorApi() {
             return "${PlayNet.getBaseUrl(link)}/api/file/$id"
         }
 
+        private val numberedServer = Regex("""(?i)server\s*:\s*\d+\b""")
+        private val watchParam = Regex("""[?&]u=([^&]+)""")
+        private val buzzCopy = Regex("""copyDownloadLink\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+        private val zipTail = Regex("""(?i)\.(?:zip|rar|7z)(?:$|[?#])""")
+        private val linkJson = Regex(""""link"\s*:\s*"(https?:[^"]+)"""")
+
+        private fun serverName(text: String): String? {
+            val t = text.lowercase()
+            return when {
+                t.contains("fslv2") || t.contains("fsl v2") -> "FSLv2"
+                t.contains("fsl") -> "FSL Server"
+                t.contains("s3 server") -> "S3 Server"
+                t.contains("mega server") -> "Mega Server"
+                t.contains("pdl server") -> "PDL Server"
+                t.contains("mgt") -> "MGT Server"
+                t.contains("tbox") -> "TBOX Server"
+                t.contains("10gbps") -> "10Gbps"
+                t.contains("buzz") -> "BuzzServer"
+                t.contains("instant") -> "Instant Download"
+                t.contains("download file") -> "Download File"
+                t.contains("watch online") || t.contains("hbplay") -> "Watch Online"
+                t.contains("pixelserver") || t.contains("pixel server") || t.contains("pixeldra") -> "Pixeldrain"
+                numberedServer.containsMatchIn(t) -> text.trim()
+                else -> null
+            }
+        }
+
+        private data class HubButton(val id: String?, val href: String, val server: String)
+
+        private fun collectButtons(doc: Document, base: String, out: MutableList<HubButton>) {
+            for (btn in doc.select("a.btn, a[download], a#download")) {
+                val raw = btn.attr("href").trim()
+                if (raw.isBlank() || raw.startsWith("#")) continue
+                val link = PlayNet.absolute(raw, base)
+                if (!link.startsWith("http")) continue
+                if (hubJunk.containsMatchIn(link)) continue
+                val server = serverName(btn.text()) ?: continue
+                out.add(HubButton(btn.id().takeIf { it.isNotBlank() }, link, server))
+            }
+        }
+
+        private suspend fun resolveMgt(href: String, fileName: String): String? {
+            var current = href
+            for (hop in 0 until 5) {
+                if (PlayNet.isTransferIt(current)) break
+                val res = try {
+                    app.get(current, headers = PlayNet.headers(), allowRedirects = false, timeout = 10L)
+                } catch (_: Exception) {
+                    return null
+                }
+                val loc = res.headers["location"]?.trim().orEmpty()
+                if (loc.isBlank()) {
+                    val body = try {
+                        res.text
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    res.close()
+                    val embedded = linkJson.find(body)?.groupValues?.get(1)?.replace("\\/", "/") ?: return null
+                    current = embedded
+                } else {
+                    res.close()
+                    current = PlayNet.absolute(PlayNet.unwrapLocalUrlParam(loc), current)
+                }
+                if (!current.startsWith("http")) return null
+            }
+            if (!PlayNet.isTransferIt(current)) return null
+            return PlayNet.resolveTransferIt(current, fileName)
+        }
+
+        private suspend fun resolveBuzz(raw: String): String? {
+            val page = raw.replace(Regex("""/download/?$"""), "")
+            val base = PlayNet.getBaseUrl(page)
+            val accept = mapOf(
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Referer" to "$base/"
+            )
+            val first = try {
+                app.get(page, headers = accept, timeout = 15L)
+            } catch (_: Exception) {
+                return null
+            }
+            val hxGet = first.document.selectFirst("a[hx-get*='download'], a.download-btn[hx-get]")?.attr("hx-get")
+            val copy = buzzCopy.find(first.text)?.groupValues?.get(1)
+            val cookies = first.cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            first.close()
+            val target = hxGet?.let { PlayNet.absolute(if (it.startsWith("/")) it else "/$it", base) }
+                ?: copy?.let { PlayNet.absolute(it, base) }
+                ?: return null
+            val second = try {
+                app.get(
+                    target,
+                    headers = accept + mapOf(
+                        "HX-Request" to "true",
+                        "HX-Current-URL" to page,
+                        "Cookie" to cookies
+                    ),
+                    allowRedirects = false,
+                    timeout = 15L
+                )
+            } catch (_: Exception) {
+                return null
+            }
+            val out = second.headers["hx-redirect"]?.trim()?.takeIf { it.isNotBlank() }
+                ?: second.headers["location"]?.trim()?.let { PlayNet.absolute(it, base) }
+            second.close()
+            return out?.takeIf { it.startsWith("http") }
+        }
+
+        private suspend fun emitServer(
+            button: HubButton,
+            html: String,
+            fileName: String,
+            labelExtras: String,
+            quality: Int,
+            referer: String,
+            subtitleCallback: (SubtitleFile) -> Unit,
+            callback: (ExtractorLink) -> Unit
+        ): Boolean {
+            var href = button.href
+            if (button.id != null) {
+                href = PlayNet.completeHubHref(button.id, href, html)
+                href = PlayNet.scriptedHref(button.id, href, html)
+            }
+            if (!href.startsWith("http")) return false
+            val server = button.server
+            val lower = server.lowercase()
+            val direct: String? = when {
+                lower == "pixeldrain" -> pixelFileUrl(html, href)
+                lower == "watch online" -> {
+                    val u = watchParam.find(href)?.groupValues?.get(1)
+                    u?.let {
+                        runCatching { base64Decode(URLDecoder.decode(it, "UTF-8")) }.getOrNull()
+                    }?.takeIf { it.startsWith("http") } ?: href
+                }
+                lower == "10gbps" -> PlayNet.resolveRedirectTarget(href, referer)?.let { PlayNet.unwrapLocalUrlParam(it) }
+                lower == "instant download" -> PlayNet.resolveInstant(href, referer)
+                lower == "buzzserver" -> resolveBuzz(href)
+                lower == "mgt server" || lower == "tbox server" -> resolveMgt(href, fileName)
+                numberedServer.containsMatchIn(lower) -> {
+                    if (PlayNet.extractorFor(href) == null) {
+                        try {
+                            loadExtractor(href, referer, subtitleCallback, callback)
+                        } catch (_: Exception) {}
+                    }
+                    return false
+                }
+                else -> href
+            }
+            if (direct == null || !direct.startsWith("http")) return false
+            if (zipTail.containsMatchIn(direct)) return false
+            if (!PlayNet.servesFile(direct, PlayNet.headers(referer))) return false
+            callback(
+                newExtractorLink("Hub-Cloud", "$server [$labelExtras]", direct, ExtractorLinkType.VIDEO) {
+                    this.quality = quality
+                }
+            )
+            return true
+        }
+
         suspend fun emitHubServers(
             doc: Document,
             base: String,
@@ -67,217 +233,54 @@ class PlayHubCloud : ExtractorApi() {
             subtitleCallback: (SubtitleFile) -> Unit,
             callback: (ExtractorLink) -> Unit
         ): Boolean {
-            var emitted = false
             val header = doc.selectFirst("div.card-header")?.text().orEmpty()
-            val size = doc.selectFirst("i#size")?.text().orEmpty()
-
+            val size = doc.selectFirst("i#size")?.text().orEmpty().substringBefore("|").trim()
             if (Regex("(?i)\\.(zip|rar|7z)\\s*$").containsMatchIn(header.trim())) return false
             val quality = PlayNet.getIndexQuality(header)
             val labelExtras = listOf(header, size).filter { it.isNotBlank() }.joinToString(" ")
+            val html = doc.toString()
+            val fileName = header.trim().ifBlank { size }
 
+            val buttons = mutableListOf<HubButton>()
             val generate = doc.select("a.btn, a[download]")
                 .firstOrNull { it.text().contains("generate", true) }
                 ?.attr("href")?.trim()
             if (!generate.isNullOrBlank()) {
                 try {
-                    val genDoc = app.get(
-                        PlayNet.absolute(generate, base),
-                        headers = PlayNet.headers(pageUrl),
-                        timeout = 20L
-                    ).document
-                    if (emitGeneratedServers(genDoc, labelExtras, quality, subtitleCallback, callback)) return true
+                    val genUrl = PlayNet.absolute(generate, base)
+                    val genDoc = app.get(genUrl, headers = PlayNet.headers(pageUrl), timeout = 20L).document
+                    collectButtons(genDoc, PlayNet.getBaseUrl(genUrl), buttons)
                 } catch (_: Exception) {}
             }
-
-            val inner = when {
-                pageUrl.contains("/video/") -> doc.selectFirst("div.vd > center > a")?.attr("href")
-                else -> null
+            collectButtons(doc, base, buttons)
+            if (buttons.isEmpty() && pageUrl.contains("/video/")) {
+                val inner = doc.selectFirst("div.vd > center > a")?.attr("href")
+                if (!inner.isNullOrBlank()) {
+                    try {
+                        val innerUrl = PlayNet.absolute(inner, base)
+                        val innerDoc = app.get(innerUrl, headers = PlayNet.headers(base), timeout = 20L).document
+                        collectButtons(innerDoc, PlayNet.getBaseUrl(innerUrl), buttons)
+                    } catch (_: Exception) {}
+                }
             }
-            if (!inner.isNullOrBlank()) {
-                try {
-                    val innerDoc = app.get(
-                        PlayNet.absolute(inner, base),
-                        headers = PlayNet.headers(base),
-                        timeout = 20L
-                    ).document
-                    if (emitHubServers(innerDoc, base, inner, subtitleCallback, callback)) return true
-                } catch (_: Exception) {}
-            }
+            if (buttons.isEmpty()) return false
 
-            val found = mutableListOf<Pair<String, String>>()
-            for (btn in doc.select("a.btn, a[download]")) {
-                val text = btn.text()
-                val link = btn.attr("href").trim()
-                if (link.isBlank()) continue
-                if (hubJunk.containsMatchIn(link)) continue
-                val label = text.trim().lowercase()
-                val abs = PlayNet.absolute(link, base)
-                when {
-                    label.contains("fslv2") -> found.add("FSLv2 [$labelExtras]" to abs)
-                    label.contains("fsl") -> found.add("FSL Server [$labelExtras]" to abs)
-                    label.contains("buzzserver") -> {
-                        try {
-                            val res = app.get(
-                                "$abs/download",
-                                referer = abs,
-                                allowRedirects = false,
-                                timeout = 15L
-                            )
-                            val dlink = res.headers["hx-redirect"] ?: ""
-                            res.close()
-                            if (dlink.isNotBlank()) {
-                                found.add("BuzzServer [$labelExtras]" to PlayNet.absolute(dlink, PlayNet.getBaseUrl(abs)))
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    label.contains("10gbps") -> {
-                        try {
-                            val target = PlayNet.resolveRedirectTarget(abs, base)
-                            if (target != null) {
-                                val direct = if (target.contains("link=")) target.substringAfter("link=") else target
-                                if (direct.startsWith("http")) {
-                                    found.add("10Gbps [Download] [$labelExtras]" to direct)
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    label.contains("instant download") || label.contains("instant dl") -> {
-                        try {
-                            val res = app.get(abs, headers = PlayNet.headers(base), allowRedirects = false, timeout = 10L)
-                            val loc = res.headers["location"]?.trim()
-                            res.close()
-                            val direct = when {
-                                loc == null -> null
-                                loc.contains("url=") -> loc.substringAfter("url=")
-                                loc.contains("link=") -> loc.substringAfter("link=")
-                                else -> loc
-                            }?.takeIf { it.startsWith("http") }
-                            if (direct != null) {
-                                found.add("Instant Download [$labelExtras]" to direct)
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    label.contains("pixeldra") || label.contains("pixelserver") || label.contains("pixel server") || link.contains("pixeldra") -> {
-                        pixelFileUrl(doc.toString(), link)?.let { found.add("Pixeldrain [$labelExtras]" to it) }
-                    }
-                    label.contains("s3 server") || label.contains("mega server") || label.contains("pdl") -> {
-                        found.add("${text.trim()} [$labelExtras]" to abs)
-                    }
-                    label.contains("download file") -> {
-                        found.add("Download File [$labelExtras]" to abs)
-                    }
-                    link.contains("gofile.io") -> {
-                        try {
-                            PlayGofile().getUrl(abs, base, subtitleCallback, callback)
-                            emitted = true
-                        } catch (_: Exception) {}
-                    }
-                    abs.startsWith("http") -> {
-                        if (PlayNet.extractorFor(abs) == null) {
+            val emitted = AtomicInteger(0)
+            val gate = Semaphore(6)
+            coroutineScope {
+                buttons.distinctBy { it.href }.forEach { button ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
                             try {
-                                emitted = loadExtractor(abs, base, subtitleCallback, callback) || emitted
+                                if (emitServer(button, html, fileName, labelExtras, quality, base, subtitleCallback, callback)) {
+                                    emitted.incrementAndGet()
+                                }
                             } catch (_: Exception) {}
                         }
                     }
                 }
             }
-            if (emitVerified(found, quality, callback)) emitted = true
-            return emitted
-        }
-
-        private suspend fun emitVerified(
-            found: List<Pair<String, String>>,
-            quality: Int,
-            callback: (ExtractorLink) -> Unit
-        ): Boolean {
-            if (found.isEmpty()) return false
-
-            for ((name, url) in found.distinctBy { it.second }) {
-                callback(newExtractorLink("Hub-Cloud", name, url, ExtractorLinkType.VIDEO) { this.quality = quality })
-            }
-            return true
-        }
-
-        private suspend fun emitGeneratedServers(
-            doc: Document,
-            labelExtras: String,
-            quality: Int,
-            subtitleCallback: (SubtitleFile) -> Unit,
-            callback: (ExtractorLink) -> Unit
-        ): Boolean {
-            var emitted = false
-            val found = mutableListOf<Pair<String, String>>()
-            for (a in doc.select("center a[href], div.vd a[href], a[href]")) {
-                val text = a.text().trim().lowercase()
-                val href = a.attr("href").trim()
-                if (!href.startsWith("http")) continue
-                if (hubJunk.containsMatchIn(href)) continue
-                when {
-                    text.contains("fsl") || href.contains("cloudflarestorage.com") || href.contains(".r2.dev/") ||
-                        href.endsWith(".r2.dev") -> {
-                        found.add("FSL Server [$labelExtras]" to href)
-                    }
-                    text.contains("pixelserver") || text.contains("pixeldra") || href.contains("pixeldrain") -> {
-                        pixelFileUrl(doc.toString(), href)?.let { found.add("Pixeldrain [$labelExtras]" to it) }
-                    }
-                    text.contains("10gbps") -> {
-                        try {
-                            val target = PlayNet.resolveRedirectTarget(href)
-                            if (target != null) {
-                                val direct = if (target.contains("link=")) target.substringAfter("link=") else target
-                                if (direct.startsWith("http")) {
-                                    found.add("10Gbps [Download] [$labelExtras]" to direct)
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    text.contains("instant download") || text.contains("instant dl") -> {
-                        try {
-                            val res = app.get(href, headers = PlayNet.headers(), allowRedirects = false, timeout = 10L)
-                            val loc = res.headers["location"]?.trim()
-                            res.close()
-                            val direct = when {
-                                loc == null -> null
-                                loc.contains("url=") -> loc.substringAfter("url=")
-                                loc.contains("link=") -> loc.substringAfter("link=")
-                                else -> loc
-                            }?.takeIf { it.startsWith("http") }
-                            if (direct != null) {
-                                found.add("Instant Download [$labelExtras]" to direct)
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    text.contains("buzz") || href.contains("fuckingfast") -> {
-                        try {
-                            val res = app.get(
-                                "$href/download",
-                                referer = href,
-                                allowRedirects = false,
-                                timeout = 15L
-                            )
-                            val dlink = res.headers["hx-redirect"] ?: ""
-                            res.close()
-                            if (dlink.isNotBlank()) {
-                                found.add("BuzzServer [$labelExtras]" to PlayNet.absolute(dlink, PlayNet.getBaseUrl(href)))
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    text.contains("download file") || text.contains("download now") || text.contains("download] ") -> {
-                        found.add("Download File [$labelExtras]" to href)
-                    }
-                    href.contains("gofile.io") -> {
-                        try {
-                            PlayGofile().getUrl(href, "", subtitleCallback, callback)
-                            emitted = true
-                        } catch (_: Exception) {}
-                    }
-                    href.contains(".workers.dev/") -> {
-                        found.add("HubCloud Mirror [$labelExtras]" to href)
-                    }
-                }
-            }
-            if (emitVerified(found, quality, callback)) emitted = true
-            return emitted
+            return emitted.get() > 0
         }
     }
 }
@@ -954,8 +957,9 @@ open class PlayGDFlix : ExtractorApi() {
                 .substringAfter("Size :").substringBefore("|").trim()
             val quality = PlayNet.getIndexQuality(fileName)
 
-            suspend fun emit(link: String, server: String) {
+            suspend fun emit(link: String, server: String, probe: Boolean = true) {
                 if (!link.startsWith("http")) return
+                if (probe && !link.contains("pixeldrain.") && !PlayNet.servesFile(link, PlayNet.headers(base))) return
                 val extras = listOf(fileName, sizeText).filter { it.isNotBlank() }.joinToString(" ")
                 callback(
                     newExtractorLink(
@@ -977,47 +981,33 @@ open class PlayGDFlix : ExtractorApi() {
                 val abs = PlayNet.absolute(link, base)
                 when {
                     text.contains("Login To DL", true) || link.startsWith("/login") -> {}
-                    text.contains("Instant DL", true) || text.contains("Instant Download", true) -> {
-                        try {
-                            val hop = app.get(abs, headers = PlayNet.headers(res.url), allowRedirects = false, timeout = 10L)
-                            val loc = hop.headers["location"]?.trim()
-                            hop.close()
-                            val direct = when {
-                                loc == null -> null
-                                loc.contains("url=") -> loc.substringAfter("url=")
-                                loc.contains("link=") -> loc.substringAfter("link=")
-                                else -> loc
-                            }?.takeIf { it.startsWith("http") }
-                            if (direct != null) emit(direct, "Instant Download")
-                        } catch (_: Exception) {}
-                    }
+                    text.contains("DRIVEBOT", true) || link.contains("drivebot") ->
+                        driveBot(abs, fileName, sizeText, quality, callback)
+                    text.contains("FAST CLOUD", true) || text.contains("CLOUD DOWNLOAD", true) ||
+                        text.contains("ZIPDISK", true) ->
+                        fastCloud(abs, res.url, base) { final -> emit(final, "FastCloud", probe = false) }
+                    text.contains("Instant DL", true) || text.contains("Instant Download", true) ->
+                        PlayNet.resolveInstant(abs, res.url)?.let { emit(it, "Instant Download") }
                     text.contains("10GBPS", true) -> {
                         try {
                             val target = PlayNet.resolveRedirectTarget(abs, res.url)
                             if (target != null) {
-                                val direct = if (target.contains("link=")) target.substringAfter("link=") else target
+                                val direct = PlayNet.unwrapLocalUrlParam(target)
                                 emit(direct, "10Gbps")
                             }
                         } catch (_: Exception) {}
                     }
-                    text.contains("DRIVEBOT", true) || link.contains("drivebot") -> {
-                        driveBot(abs, fileName, sizeText, quality, callback)
+                    text.contains("DIRECT DL", true) || text.contains("DIRECT SERVER", true) -> {
+                        if (PlayNet.isTransferIt(abs)) {
+                            PlayNet.resolveTransferIt(abs, fileName)?.let { emit(it, "MGT Server", probe = false) }
+                        } else {
+                            emit(abs, "Direct")
+                        }
                     }
-                    text.contains("FAST CLOUD", true) || text.contains("CLOUD DOWNLOAD", true) ||
-                        text.contains("ZIPDISK", true) -> {
-                        try {
-                            val cloudDoc = app.get(
-                                abs,
-                                headers = PlayNet.headers(res.url),
-                                timeout = 20L
-                            ).document
-                            cloudDoc.selectFirst("div.card-body a")?.attr("href")?.trim()
-                                ?.takeIf { it.startsWith("http") }?.let { emit(it, "Cloud") }
-                        } catch (_: Exception) {}
-                    }
-                    text.contains("DIRECT DL", true) || text.contains("DIRECT SERVER", true) ->
-                        emit(abs, "Direct")
                     text.contains("FSL", true) -> emit(abs, "FSL")
+                    text.contains("S3 SERVER", true) -> emit(abs, "S3 Server")
+                    text.contains("PDL SERVER", true) -> emit(abs, "PDL Server")
+                    text.contains("MEGA SERVER", true) -> emit(abs, "Mega Server")
                     link.contains("pixeldrain") -> {
                         val pixelBase = PlayNet.getBaseUrl(link)
                         val final = if (link.contains("download", true)) link
@@ -1027,6 +1017,84 @@ open class PlayGDFlix : ExtractorApi() {
                     link.contains("gofile") ->
                         PlayGofile().getUrl(abs, res.url, subtitleCallback, callback)
                 }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private suspend fun fastCloud(
+        cloudUrl: String,
+        referer: String,
+        base: String,
+        emit: suspend (String) -> Unit
+    ) {
+        try {
+            val page = app.get(cloudUrl, headers = PlayNet.browserHeaders(referer), timeout = 20L)
+            val body = page.text
+            val cookie = page.cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            page.close()
+            val key = Regex("""formData\.append\(\s*['"]key['"]\s*,\s*['"]([a-f0-9]+)['"]\s*\)""", RegexOption.IGNORE_CASE)
+                .find(body)?.groupValues?.get(1) ?: return
+            val token = Regex("""cf_token\s*=\s*["']([^"']*)["']""").find(body)?.groupValues?.get(1).orEmpty()
+            val action = if (Regex("""id=["']quick["']""").containsMatchIn(body) && !Regex("""id=["']cloud["']""").containsMatchIn(body)) "quick" else "cloud"
+            val form = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("action", action)
+                .addFormDataPart("key", key)
+                .addFormDataPart("action_token", token)
+                .build()
+            val host = PlayNet.hostOf(cloudUrl)
+            val request = Request.Builder()
+                .url(cloudUrl)
+                .header("User-Agent", PLAY_UA)
+                .header("Referer", cloudUrl)
+                .header("x-token", host)
+                .header("Cookie", cookie)
+                .post(form)
+                .build()
+            val answer = try {
+                app.baseClient.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
+                    .newCall(request).execute().use { r -> r.body?.string().orEmpty() }
+            } catch (_: Exception) {
+                return
+            }
+            val json = try {
+                JSONObject(answer)
+            } catch (_: Exception) {
+                return
+            }
+            val next = json.optString("visit_url").ifBlank { json.optString("Quick_url") }
+                .ifBlank { json.optString("url") }.takeIf { it.isNotBlank() } ?: return
+            val taskUrl = PlayNet.absolute(next, base)
+            val xhr = mapOf(
+                "User-Agent" to PLAY_UA,
+                "Referer" to taskUrl,
+                "Cookie" to cookie,
+                "X-Requested-With" to "XMLHttpRequest"
+            )
+            var redirect: String? = null
+            for (i in 0 until 8) {
+                val res = app.get(taskUrl, headers = xhr, timeout = 15L)
+                val text = res.text
+                res.close()
+                val j = try {
+                    JSONObject(text)
+                } catch (_: Exception) {
+                    null
+                }
+                redirect = j?.optString("redirect")?.takeIf { it.isNotBlank() }
+                if (redirect != null) break
+                delay(1500)
+            }
+            val target = redirect?.let { PlayNet.absolute(it, base) } ?: return
+            val pageHeaders = mapOf("User-Agent" to PLAY_UA, "Referer" to cloudUrl, "Cookie" to cookie)
+            val finalHtml = app.get(target, headers = pageHeaders, timeout = 20L).text
+            val doc = org.jsoup.Jsoup.parse(finalHtml)
+            val links = doc.select("div.card-body a[href], div.text-center a.btn-success[href], a.btn-success[href], a[href*='.workers.dev/']")
+                .map { it.attr("href").trim() }
+                .filter { it.startsWith("http") }
+                .distinct()
+            for (raw in links) {
+                val final = Regex("""(?i)\.zip(?=\?|$)""").replace(raw, "")
+                if (PlayNet.servesMedia(final, pageHeaders)) emit(final)
             }
         } catch (_: Exception) {}
     }

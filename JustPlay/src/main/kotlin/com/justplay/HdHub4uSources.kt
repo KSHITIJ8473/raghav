@@ -4,9 +4,12 @@ import android.util.Base64
 import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -559,10 +562,21 @@ object HdHub4uSources {
                 if (out.none { it.second == link }) out.add("T3" to link)
             }
         }
-        val seen = mutableSetOf<String>()
+        val candidates = out.filter { it.second.startsWith("http") }.distinctBy { it.second }
         val result = mutableListOf<Pair<String, String>>()
-        for ((name, link) in out) {
-            if (link.startsWith("http") && seen.add(link)) result.add(name to link)
+        coroutineScope {
+            val gate = Semaphore(4)
+            val checks = candidates.map { candidate ->
+                async(Dispatchers.IO) {
+                    gate.withPermit {
+                        val (name, link) = candidate
+                        val keep = link.contains("pixeldrain") || link.contains("googleusercontent") ||
+                            PlayNet.servesFile(link, headers(base))
+                        if (keep) synchronized(result) { result.add(name to link) }
+                    }
+                }
+            }
+            checks.awaitAll()
         }
         return result.take(10)
     }

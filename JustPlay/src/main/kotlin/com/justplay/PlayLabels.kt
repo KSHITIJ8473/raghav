@@ -21,7 +21,8 @@ internal object PlayLabels {
         "movielinkbd" to "MovieLinkBD",
         "play4u" to "Play4u",
         "7movies" to "7Movies",
-        "cno" to "Cno"
+        "cno" to "Cno",
+        "bingeapi" to "BingeAPI"
     )
 
     private val qualityRegex = Regex("(?i)\\b(2160p|1440p|1080[pi]|720[pi]|480[pi]|360p|240p|4k|8k|uhd)\\b")
@@ -33,7 +34,7 @@ internal object PlayLabels {
     )
     private val sourceRegex = Regex("(?i)\\b(blu-?ray|web-?dl|webrip|hdrip|hdtv|dvdrip|hdcam|hdts|remux)\\b")
     private val codecRegex = Regex("(?i)\\b(x264|x265|h\\.?264|h\\.?265|hevc|avc|av1)\\b")
-    private val tagRegex = Regex("(?i)\\b(dolby vision|hdr10\\+|hdr10p|hdr10|hdr|dv|sdr|10bit|8bit|e-?subs?|subs?|watch)\\b")
+    private val tagRegex = Regex("(?i)\\b(dolby vision|hdr10\\+|hdr10p|hdr10|hdr|dv|sdr|10bit|8bit|e-?subs?|subs?)\\b")
     private val audioRegex = Regex(
         "(?i)\\b(ddp|dd\\+|dd|eac3|ac3|aac|dts-hd ma|dts|truehd)(?:[ .]?\\d(?:[.,]\\d)?)?"
     )
@@ -101,7 +102,6 @@ internal object PlayLabels {
         "sub", "subs" -> "Subs"
         "10bit" -> "10bit"
         "8bit" -> "8bit"
-        "watch" -> "Watch"
         else -> s.uppercase()
     }
 
@@ -149,10 +149,9 @@ internal object PlayLabels {
 
         val langs = langRegex.findAll(text).map { it.value.lowercase().replace("-", " ") }.distinct().toList()
         val plain = langs.filter { it != "dual audio" && it != "multi audio" }
-        when {
-            plain.isNotEmpty() -> segments.add(plain.joinToString("-") { titleCase(it) })
-            langs.isNotEmpty() -> segments.add(titleCase(langs[0]))
-        }
+        if (plain.isNotEmpty()) segments.add(plain.joinToString("-") { titleCase(it) })
+        langs.firstOrNull { it == "multi audio" || it == "dual audio" }
+            ?.let { segments.add(if (it == "multi audio") "Multi Audio" else "Dual Audio") }
 
         sourceRegex.findAll(text).map { normalizeSource(it.value) }.distinct().toList()
             .takeIf { it.isNotEmpty() }?.let { segments.add(it.joinToString(" ")) }

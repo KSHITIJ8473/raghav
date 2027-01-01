@@ -14,9 +14,6 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 
-// bigbang masters name their audio renditions but never tag a language, so
-// the player shows every track as und; serve the master with LANGUAGE set
-// from the rendition name while playlists and segments stay on the cdn
 object PlayM3u8Proxy {
 
     private const val TAG = "JustPlay"
@@ -36,8 +33,6 @@ object PlayM3u8Proxy {
         "Referer" to "https://embed.vidrift.net/"
     )
 
-    // sites sharing this proxy pass a tag so identical masters from two
-    // sites don't collapse into one link when the player dedupes by url
     @Synchronized
     fun register(masterUrl: String, tag: String? = null): String? {
         val port = ensureRunning()

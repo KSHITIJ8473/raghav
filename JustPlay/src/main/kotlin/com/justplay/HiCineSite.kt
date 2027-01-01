@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.net.URLEncoder
@@ -226,7 +227,7 @@ internal object HiCineSite {
         }
     }
 
-    private fun goUrl(key: String): String = "$api/hapi/go?k=${encode(key)}&m=d"
+    private fun goUrl(key: String, mode: String = "d"): String = "$api/hapi/go?k=${encode(key)}&m=$mode"
 
     private fun pixelDirect(pageUrl: String): String? {
         val id = pageUrl.substringBefore("?").trimEnd('/').substringAfterLast('/')
@@ -234,18 +235,24 @@ internal object HiCineSite {
         return "https://pixeldrain.dev/api/file/$id"
     }
 
-    private suspend fun redirectTarget(url: String): String? {
-        return try {
-            val res = app.get(
-                url,
-                headers = PlayNet.headers(referer = "$api/") + mapOf("Range" to "bytes=0-0"),
-                allowRedirects = false,
-                timeout = 10L
-            )
-            res.headers["location"]?.trim()?.takeIf { it.startsWith("http") }
-        } catch (_: Exception) {
-            null
+    private suspend fun redirectTarget(url: String, attempts: Int = 3): String? {
+        repeat(attempts) { i ->
+            val res = try {
+                app.get(
+                    url,
+                    headers = PlayNet.headers(referer = "$api/"),
+                    allowRedirects = false,
+                    timeout = 10L
+                )
+            } catch (_: Exception) {
+                return null
+            }
+            val loc = res.headers["location"]?.trim()?.takeIf { it.startsWith("http") }
+            res.close()
+            if (loc != null) return loc
+            if (i < attempts - 1) delay(400)
         }
+        return null
     }
 
     private suspend fun emit(
@@ -273,13 +280,20 @@ internal object HiCineSite {
             ?: return false
         val server = SERVER_LABELS[id] ?: option.name?.takeIf { it.isNotBlank() } ?: id.ifBlank { "Server" }
         if (id == "pixel") {
-            val target = redirectTarget(goUrl(key)) ?: return false
+            val target = redirectTarget(goUrl(key, "v")) ?: return false
             val direct = pixelDirect(target) ?: return false
             emit(direct, server, group.head, group.quality, callback)
             return true
         }
         if (option.kind == "page") return false
-        emit(goUrl(key), server, group.head, group.quality, callback)
+        val target = redirectTarget(goUrl(key, "d")) ?: return false
+        if (target.contains("pixeldrain.")) {
+            val direct = pixelDirect(target) ?: return false
+            emit(direct, server, group.head, group.quality, callback)
+            return true
+        }
+        if (!PlayNet.servesFile(target, PlayNet.headers(referer = "$api/"))) return false
+        emit(target, server, group.head, group.quality, callback)
         return true
     }
 

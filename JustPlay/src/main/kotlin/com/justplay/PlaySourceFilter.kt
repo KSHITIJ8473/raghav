@@ -32,6 +32,9 @@ internal object PlaySourceFilter {
         if (n.contains("fslv2") || n.contains("fsl v2") || fslRegex.containsMatchIn(n)) {
             return false
         }
+        if (n.contains("mgt server") || n.contains("fastcloud")) {
+            return false
+        }
         return downloadTokens.any { n.contains(it) }
     }
 

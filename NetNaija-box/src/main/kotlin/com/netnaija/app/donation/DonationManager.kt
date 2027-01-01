@@ -13,8 +13,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.util.Calendar
-import java.util.Locale
 
 object DonationManager {
 
@@ -73,8 +71,7 @@ object DonationManager {
         val live = withTimeoutOrNull(GOAL_TIMEOUT_MS) {
             withContext(Dispatchers.IO) {
                 try {
-                    val body = app.get(GOAL_URL).text
-                    if (JSONObject(body).optString("month") == monthKey()) body else null
+                    app.get("$GOAL_URL?cb=${System.currentTimeMillis()}").text
                 } catch (e: Exception) {
                     null
                 }
@@ -91,34 +88,20 @@ object DonationManager {
     private fun parseGoal(raw: String): Goal {
         return try {
             val obj = JSONObject(raw)
-            if (obj.optString("month") != monthKey()) {
-                fallbackGoal()
-            } else {
-                val target = obj.optDouble("targetAmount", DEFAULT_TARGET)
-                Goal(
-                    obj.optDouble("currentAmount", 0.0),
-                    if (target > 0.0) target else DEFAULT_TARGET,
-                    obj.optString("currency", "$"),
-                    obj.optString("lastDonor", ""),
-                    obj.optString("lastDonation", "")
-                )
-            }
+            val target = obj.optDouble("targetAmount", DEFAULT_TARGET)
+            Goal(
+                obj.optDouble("currentAmount", 0.0),
+                if (target > 0.0) target else DEFAULT_TARGET,
+                obj.optString("currency", "$"),
+                obj.optString("lastDonor", ""),
+                obj.optString("lastDonation", "")
+            )
         } catch (e: Exception) {
             fallbackGoal()
         }
     }
 
     private fun fallbackGoal() = Goal(0.0, DEFAULT_TARGET, "$", "", "")
-
-    private fun monthKey(): String {
-        val cal = Calendar.getInstance()
-        return String.format(
-            Locale.US,
-            "%04d-%02d",
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH) + 1
-        )
-    }
 
     private suspend fun waitForActivityAndShow(context: Context, goal: Goal) {
         repeat(6) {

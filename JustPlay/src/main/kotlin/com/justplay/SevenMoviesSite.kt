@@ -412,11 +412,22 @@ internal object SevenMoviesSite {
                 stream.url
             }
             val name = PlayLabels.buildLabel("7movies", stream.label, "")
+            var resolvedQuality = when {
+                stream.quality != Qualities.Unknown.value -> stream.quality
+                qualityFromUrl(playUrl) != Qualities.Unknown.value -> qualityFromUrl(playUrl)
+                PlayNet.getIndexQuality(name) != Qualities.Unknown.value ->
+                    PlayNet.getIndexQuality(name)
+                else -> PlayNet.getIndexQuality(stream.label)
+            }
+            if (resolvedQuality == Qualities.Unknown.value && stream.type == ExtractorLinkType.M3U8) {
+                val probed = PlayNet.playlistMaxHeight(playUrl, headers(SEVEN_MEDIA_REFERER))
+                if (probed > 0) resolvedQuality = qualityFromHeight(probed)
+            }
             callback.invoke(
                 newExtractorLink(source = "7Movies", name = name, url = playUrl, type = stream.type) {
                     this.referer = SEVEN_MEDIA_REFERER
                     this.headers = headers(SEVEN_MEDIA_REFERER)
-                    this.quality = stream.quality
+                    this.quality = resolvedQuality
                 }
             )
         }

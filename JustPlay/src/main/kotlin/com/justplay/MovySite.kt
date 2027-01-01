@@ -425,13 +425,27 @@ internal object MovySite {
         return null
     }
 
-    private fun qualityValue(quality: String): Int? = when (quality.lowercase()) {
-        "2160p", "4k" -> Qualities.P2160.value
-        "1080p" -> Qualities.P1080.value
-        "720p" -> Qualities.P720.value
-        "480p" -> Qualities.P480.value
-        "360p", "sd" -> Qualities.P360.value
-        else -> null
+    private fun qualityFromHeight(height: Int): Int = when {
+        height >= 2160 -> Qualities.P2160.value
+        height >= 1080 -> Qualities.P1080.value
+        height >= 720 -> Qualities.P720.value
+        height >= 480 -> Qualities.P480.value
+        height >= 360 -> Qualities.P360.value
+        else -> Qualities.Unknown.value
+    }
+
+    private fun qualityFromUrl(url: String): Int {
+        val match = Regex("""[/\-._]s?(2160|1440|1080|720|576|480|360)p([/\-._]|$)""").find(url)
+        return match?.groupValues?.get(1)?.toIntOrNull()?.let { qualityFromHeight(it) }
+            ?: Qualities.Unknown.value
+    }
+
+    private fun qualityValue(quality: String, url: String = ""): Int {
+        qualityFromUrl(url).takeIf { it != Qualities.Unknown.value }?.let { return it }
+        val fromLabel = PlayNet.getIndexQuality(quality)
+        if (fromLabel != Qualities.Unknown.value) return fromLabel
+        return Regex("""(\d{3,4})x(\d{3,4})""").find(url)?.groupValues?.get(2)?.toIntOrNull()
+            ?.let { qualityFromHeight(it) } ?: Qualities.Unknown.value
     }
 
     private suspend fun emitSubtitles(
@@ -488,9 +502,14 @@ internal object MovySite {
             }
             val name = PlayLabels.buildLabel("movy", city.display, info)
             try {
+                var qv = qualityValue(qualityLabel, url)
+                if (qv == Qualities.Unknown.value && type == ExtractorLinkType.M3U8) {
+                    val probed = PlayNet.playlistMaxHeight(url, playHeaders())
+                    if (probed > 0) qv = qualityFromHeight(probed)
+                }
                 callback.invoke(
                     newExtractorLink("[Movy]", name, url, type) {
-                        qualityValue(qualityLabel)?.let { quality = it }
+                        quality = qv
                         referer = "${origin()}/"
                         headers = playHeaders()
                     }

@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import okhttp3.Interceptor
 import com.raghav.donation.DonationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -263,6 +264,9 @@ class JustPlay : MainAPI() {
             }
         }
     }
+
+    override fun getVideoInterceptor(link: ExtractorLink): Interceptor? =
+        BingeSite.decryptInterceptor()
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         DonationManager.checkAndShow()
@@ -611,8 +615,11 @@ class JustPlay : MainAPI() {
                 held.clear()
                 out
             }
-            batch.sortedWith(compareBy({ it.type == ExtractorLinkType.VIDEO }, { -it.quality }))
-                .forEach(callback)
+            val sorted = batch.sortedWith(
+                compareBy<ExtractorLink> { it.type == ExtractorLinkType.VIDEO }
+                    .thenByDescending { it.quality }
+            )
+            sorted.forEach(callback)
         }
 
         val guardedCallback: (ExtractorLink) -> Unit = label@{ link ->

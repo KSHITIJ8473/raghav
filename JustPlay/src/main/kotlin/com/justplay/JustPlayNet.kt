@@ -228,6 +228,21 @@ internal object PlayNet {
         url
     }
 
+    suspend fun playlistMaxHeight(url: String, headers: Map<String, String> = emptyMap()): Int {
+        val text = try {
+            app.get(url, headers = headers, timeout = 8L).text
+        } catch (_: Exception) {
+            return 0
+        }
+        if (!text.startsWith("#EXTM3U")) return 0
+        var maxHeight = 0
+        for (m in Regex("""RESOLUTION=(\d+)x(\d+)""").findAll(text)) {
+            val h = m.groupValues[2].toIntOrNull() ?: continue
+            if (h > maxHeight) maxHeight = h
+        }
+        return maxHeight
+    }
+
     fun getIndexQuality(str: String?): Int {
         if (str.isNullOrBlank()) return Qualities.Unknown.value
         Regex("""(\d{3,4})\s*[pP]""").find(str)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }

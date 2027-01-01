@@ -232,14 +232,16 @@ internal object PlayNet {
         if (str.isNullOrBlank()) return Qualities.Unknown.value
         Regex("""(\d{3,4})\s*[pP]""").find(str)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         val lower = str.lowercase()
-
-        Regex("""\b(2160|1440|1080|720|480|360)\b(?!\s*(?:mb|gb|kb|tb))""").find(lower)
-            ?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        val collapsed = lower.replace(Regex("""\s+"""), " ")
         return when {
-            lower.contains("8k") -> 4320
-            lower.contains("4k") || lower.contains("uhd") -> 2160
-            lower.contains("2k") -> 1440
-            else -> Qualities.Unknown.value
+            collapsed.contains("8k") -> 4320
+            collapsed.contains("4k") || collapsed.contains("uhd") ||
+                collapsed.contains("ultra hd") -> 2160
+            collapsed.contains("full hd") || collapsed.contains("1080") -> 1080
+            collapsed.contains("hd") && !collapsed.contains("uhd") -> 720
+            collapsed.contains("2k") -> 1440
+            else -> Regex("""\b(2160|1440|1080|720|480|360)\b(?!\s*(?:mb|gb|kb|tb))""").find(lower)
+                ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: Qualities.Unknown.value
         }
     }
 

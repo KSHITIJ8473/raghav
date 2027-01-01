@@ -120,8 +120,7 @@ internal object BingeSite {
         "User-Agent" to PLAYER_UA,
         "Accept" to "application/json",
         "X-BB-Player" to "1",
-        "X-BB-Ticket" to ticket,
-        "Referer" to "$BASE/"
+        "X-BB-Ticket" to ticket
     )
 
     private val streamHeaders = mapOf(
@@ -163,11 +162,17 @@ internal object BingeSite {
     }
 
     private suspend fun apiJson(path: String, ticket: String): JSONObject? {
-        return try {
-            JSONObject(app.get("$BASE$path", headers = apiHeaders(ticket), timeout = 15L).text)
-        } catch (_: Exception) {
-            null
+        repeat(3) { attempt ->
+            try {
+                val text = app.get("$BASE$path", headers = apiHeaders(ticket), timeout = 15L).text
+                if (text.trimStart().startsWith("{")) {
+                    runCatching { return JSONObject(text) }
+                }
+            } catch (_: Exception) {
+            }
+            if (attempt < 2) kotlinx.coroutines.delay(700L)
         }
+        return null
     }
 
     private fun decrypted(json: JSONObject?, ticket: String): JSONObject? {
@@ -259,7 +264,11 @@ internal object BingeSite {
     private fun playUrl(url: String): Pair<String, ExtractorLinkType> {
         val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: ""
         val type = linkType(null, url)
-        return if (host.isNotEmpty() && host in obfHosts.get()) BingeProxy.url(url) to ExtractorLinkType.M3U8 else url to type
+        return if (host.isNotEmpty() && host in obfHosts.get() && BingeProxy.ready(url)) {
+            BingeProxy.url(url) to ExtractorLinkType.M3U8
+        } else {
+            url to type
+        }
     }
 
     private suspend fun emit(
@@ -326,7 +335,16 @@ internal object BingeProxy {
             val reader = java.io.BufferedReader(java.io.InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
             val requestLine = reader.readLine() ?: return
             val path = requestLine.split(" ").getOrNull(1) ?: return
-            while (!reader.readLine().isNullOrBlank()) {}
+            val requestHeaders = mutableMapOf<String, String>()
+        while (true) {
+            val headerLine = reader.readLine() ?: break
+            if (headerLine.isBlank()) break
+            val colon = headerLine.indexOf(':')
+            if (colon > 0) {
+                requestHeaders[headerLine.substring(0, colon).trim().lowercase()] =
+                    headerLine.substring(colon + 1).trim()
+            }
+        }
             val encoded = path.removePrefix("/p/")
             val target = runCatching {
                 String(Base64.getUrlDecoder().decode(encoded), Charsets.UTF_8)
@@ -340,40 +358,71 @@ internal object BingeProxy {
                 respond(socket, 502, "text/plain", "upstream failed".toByteArray())
                 return
             }
+            val range = requestHeaders["range"]
+            if (range != null) {
+                val rangeMatch = Regex("""bytes=(\d+)-(\d*)""").find(range)
+                val start = rangeMatch?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                val requestedEnd = rangeMatch?.groupValues?.getOrNull(2)?.toLongOrNull()
+                val end = minOf(body.lastIndex.toLong(), requestedEnd ?: body.lastIndex.toLong())
+                if (start in 0..end) {
+                    val slice = body.copyOfRange(start.toInt(), end.toInt() + 1)
+                    respondRange(socket, slice, start, end, body.size.toLong())
+                    return
+                }
+            }
             respond(socket, 200, BingeSite.PLAYLIST_MIME, body)
         }
     }
 
     private fun currentKey(): ByteArray = BingeSite.streamKey.get() ?: BingeSite.bundledStreamKey
 
-    private fun fetchPlaylist(target: String): ByteArray? {
-        val fetchUrl = BingeSite.m3u8Tail.replace(target) { m -> m.value.replace(".m3u8", ".txt", ignoreCase = true) }
-        val request = Request.Builder()
-            .url(fetchUrl)
-            .header("User-Agent", BingeSite.PLAYER_UA)
-            .header("Referer", "${BingeSite.BASE}/")
-            .header("Origin", BingeSite.BASE)
-            .build()
-        val bytes = try {
-            app.baseClient.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
-                .newCall(request).execute().use { r ->
-                    if (!r.isSuccessful) return null
-                    r.body?.bytes() ?: return null
-                }
-        } catch (_: Exception) {
-            return null
+    private fun upstreamBytes(fetchUrl: String): ByteArray? {
+        repeat(3) {
+            try {
+                val request = Request.Builder()
+                    .url(fetchUrl)
+                    .header("User-Agent", BingeSite.PLAYER_UA)
+                    .header("Referer", "${BingeSite.BASE}/")
+                    .header("Origin", BingeSite.BASE)
+                    .build()
+                val bytes = app.baseClient.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
+                    .newCall(request).execute().use { r ->
+                        if (r.isSuccessful) r.body?.bytes() else null
+                    }
+                if (bytes != null && bytes.isNotEmpty()) return bytes
+            } catch (_: Exception) {
+            }
+            Thread.sleep(500L)
         }
+        return null
+    }
+
+    private fun playlistFromBytes(bytes: ByteArray, target: String): ByteArray? {
         if (bytes.size > 7 && bytes.copyOfRange(0, 7).toString(Charsets.US_ASCII) == "#EXTM3U") {
             return rewrite(bytes.toString(Charsets.UTF_8), target)
         }
-        val key = currentKey()
-        val text = BingeSite.unxor(bytes, key).toString(Charsets.UTF_8)
+        val text = BingeSite.unxor(bytes, currentKey()).toString(Charsets.UTF_8)
         if (text.startsWith("#EXTM3U")) return rewrite(text, target)
         refreshKeyFromBundle()?.let { fresh ->
             val retry = BingeSite.unxor(bytes, fresh).toString(Charsets.UTF_8)
             if (retry.startsWith("#EXTM3U")) return rewrite(retry, target)
         }
         return null
+    }
+
+    private fun fetchPlaylist(target: String): ByteArray? {
+        val direct = upstreamBytes(target)
+        if (direct != null) {
+            playlistFromBytes(direct, target)?.let { return it }
+        }
+        val txtUrl = BingeSite.m3u8Tail.replace(target) { m -> m.value.replace(".m3u8", ".txt", ignoreCase = true) }
+        if (txtUrl == target) return null
+        val bytes = upstreamBytes(txtUrl) ?: return null
+        return playlistFromBytes(bytes, target)
+    }
+
+    fun ready(target: String): Boolean {
+        return fetchPlaylist(target) != null
     }
 
     private fun refreshKeyFromBundle(): ByteArray? {
@@ -421,6 +470,18 @@ internal object BingeProxy {
         }
         val host = runCatching { java.net.URI(abs).host?.lowercase() }.getOrNull() ?: ""
         return if (host.isNotEmpty() && host in BingeSite.obfHosts.get()) url(abs) else abs
+    }
+
+    private fun respondRange(socket: Socket, slice: ByteArray, start: Long, end: Long, total: Long) {
+        try {
+            val head = "HTTP/1.1 206 Partial Content\r\nContent-Type: ${BingeSite.PLAYLIST_MIME}\r\n" +
+                "Content-Length: ${slice.size}\r\nContent-Range: bytes $start-$end/$total\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().apply {
+                write(head.toByteArray(Charsets.ISO_8859_1))
+                write(slice)
+                flush()
+            }
+        } catch (_: IOException) {}
     }
 
     private fun respond(socket: Socket, code: Int, mime: String, body: ByteArray) {

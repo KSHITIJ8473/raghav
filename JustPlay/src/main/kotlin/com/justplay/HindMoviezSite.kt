@@ -2,6 +2,7 @@ package com.justplay
 
 import android.net.Uri
 import android.util.Base64
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -242,6 +243,6 @@ internal object HindMoviezSite {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("HindMoviez", "resolve failed: ${e.javaClass.simpleName}") }
     }
 }

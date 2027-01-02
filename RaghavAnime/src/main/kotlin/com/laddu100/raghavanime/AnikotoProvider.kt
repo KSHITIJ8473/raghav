@@ -2,6 +2,7 @@ package com.laddu100.raghavanime
 
 import android.util.Base64
 import com.google.gson.JsonParser
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 
@@ -58,6 +59,7 @@ class RaghavAnikoto : MainAPI() {
         val response = try {
             app.get(url, headers = browserHeaders, timeout = 15L)
         } catch (e: Exception) {
+            Log.d("Anikoto", "load fetch failed: ${e.javaClass.simpleName}")
             return null
         }
         val doc = response.document
@@ -114,6 +116,7 @@ class RaghavAnikoto : MainAPI() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                Log.d("Anikoto", "episode parse failed: ${e.javaClass.simpleName}")
             }
         }
 
@@ -188,6 +191,7 @@ class RaghavAnikoto : MainAPI() {
 
             resolveServers(serverIds, data, audioType, subtitleCallback, callback)
         } catch (e: Exception) {
+            Log.d("Anikoto", "links resolve failed: ${e.javaClass.simpleName}")
             false
         }
     }
@@ -204,6 +208,7 @@ class RaghavAnikoto : MainAPI() {
             app.get("$mainUrl/ajax/server/list?servers=$encodedIds",
                 referer = referer, headers = ajaxHeaders(referer), timeout = 10L).text
         } catch (e: Exception) {
+            Log.d("Anikoto", "server list failed: ${e.javaClass.simpleName}")
             return false
         }
 
@@ -254,6 +259,7 @@ class RaghavAnikoto : MainAPI() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                Log.d("Anikoto", "server resolve failed: ${e.javaClass.simpleName}")
             }
         }
         return found
@@ -294,6 +300,7 @@ class RaghavAnikoto : MainAPI() {
             try {
                 loadExtractor(normalizedUrl, referer, subtitleCallback, callback)
             } catch (e: Exception) {
+                Log.d("Anikoto", "embed extractor failed: ${e.javaClass.simpleName}")
                 false
             }
         }
@@ -324,7 +331,10 @@ class RaghavAnikoto : MainAPI() {
             val obj = JsonParser.parseString(json).asJsonObject
             if (obj.get("status")?.asInt != 200) ""
             else obj.get("result")?.asString.orEmpty()
-        } catch (e: Exception) { "" }
+        } catch (e: Exception) {
+            Log.d("Anikoto", "server list parse failed: ${e.javaClass.simpleName}")
+            ""
+        }
     }
 
     private fun jsonResultUrl(json: String): String? {
@@ -332,12 +342,20 @@ class RaghavAnikoto : MainAPI() {
             val obj = JsonParser.parseString(json).asJsonObject
             if (obj.get("status")?.asInt != 200) null
             else obj.get("result")?.asJsonObject?.get("url")?.asString
-        } catch (e: Exception) { null }
+        } catch (e: Exception) {
+            Log.d("Anikoto", "server parse failed: ${e.javaClass.simpleName}")
+            null
+        }
     }
 
     private fun getHashM3u8(url: String): String? {
         val encoded = url.substringAfter("#", "").substringBefore("#").takeIf { it.isNotBlank() } ?: return null
-        val decoded = try { String(Base64.decode(encoded, Base64.DEFAULT)) } catch (e: Exception) { null } ?: return null
+        val decoded = try {
+            String(Base64.decode(encoded, Base64.DEFAULT))
+        } catch (e: Exception) {
+            Log.d("Anikoto", "hash decode failed: ${e.javaClass.simpleName}")
+            null
+        } ?: return null
         return proxyPlayerHost(decoded).takeIf { it.startsWith("http") && it.contains(".m3u8") }
     }
 

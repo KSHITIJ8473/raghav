@@ -1,5 +1,6 @@
 package com.justplay
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -169,7 +170,8 @@ internal object BingeSite {
                 if (text.trimStart().startsWith("{")) {
                     runCatching { return JSONObject(text) }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.d("Binge", "api json failed: ${e.javaClass.simpleName}")
             }
             if (attempt < 2) kotlinx.coroutines.delay(700L)
         }
@@ -259,7 +261,7 @@ internal object BingeSite {
                 }
                 jobs.forEach { runCatching { it.await() } }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("Binge", "job await failed: ${e.javaClass.simpleName}") }
     }
 
     private fun playUrl(url: String): Pair<String, ExtractorLinkType> {

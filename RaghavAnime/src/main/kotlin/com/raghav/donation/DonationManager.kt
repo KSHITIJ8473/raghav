@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.app
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +74,7 @@ object DonationManager {
                 try {
                     app.get("$GOAL_URL?cb=${System.currentTimeMillis()}").text
                 } catch (e: Exception) {
+                    Log.d("RaghavDonation", "goal fetch failed: ${e.javaClass.simpleName}")
                     null
                 }
             }
@@ -97,6 +99,7 @@ object DonationManager {
                 obj.optString("lastDonation", "")
             )
         } catch (e: Exception) {
+            Log.d("RaghavDonation", "goal parse failed: ${e.javaClass.simpleName}")
             fallbackGoal()
         }
     }
@@ -111,7 +114,6 @@ object DonationManager {
                 val fm = activity.supportFragmentManager
                 if (!fm.isDestroyed && fm.findFragmentByTag(DIALOG_TAG) == null) {
                     isDialogShowing = true
-                    recordShown(context)
                     val args = Bundle().apply {
                         putDouble("raised", goal.raised)
                         putDouble("target", goal.target)
@@ -119,9 +121,15 @@ object DonationManager {
                         putString("donor", goal.donor)
                         putString("donation", goal.donation)
                     }
-                    fm.beginTransaction()
-                        .add(DonationDialogFragment().apply { arguments = args }, DIALOG_TAG)
-                        .commitAllowingStateLoss()
+                    try {
+                        fm.beginTransaction()
+                            .add(DonationDialogFragment().apply { arguments = args }, DIALOG_TAG)
+                            .commitAllowingStateLoss()
+                        recordShown(context)
+                    } catch (e: Exception) {
+                        isDialogShowing = false
+                        Log.d("RaghavDonation", "dialog commit failed: ${e.javaClass.simpleName}")
+                    }
                 }
                 return
             }

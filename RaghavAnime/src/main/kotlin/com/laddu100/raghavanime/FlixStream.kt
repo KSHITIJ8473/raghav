@@ -21,8 +21,7 @@ object FlixStream {
 
     private val mapper = ObjectMapper()
 
-    // master url -> playlist xor key, filled by resolve() and read back by
-    // getVideoInterceptor when the player asks for this link
+    // master url -> playlist xor key, read back by the interceptor
     private val playlistKeys = ConcurrentHashMap<String, ByteArray>()
 
     fun interceptorFor(url: String): Interceptor? {
@@ -295,6 +294,9 @@ object FlixStream {
 
     @Suppress("UNCHECKED_CAST")
     suspend fun resolve(embedId: String, variant: Int, referer: String): Resolved? {
+        val logFailure = { stage: String, e: Exception ->
+            Log.d("FlixStream", "$stage failed: ${e.javaClass.simpleName}")
+        }
         val embedUrl = "$BASE/e/$embedId?v=$variant"
         val headers = mapOf(
             "User-Agent" to USER_AGENT,
@@ -305,7 +307,7 @@ object FlixStream {
             val response = app.get(embedUrl, headers = headers, timeout = 15L)
             if (response.isSuccessful) response.text else null
         } catch (e: Exception) {
-            Log.d("FlixStream", "embed failed: ${e.javaClass.simpleName}")
+            logFailure("embed", e)
             null
         } ?: return null
         val data = parseEmbedData(html) ?: return null
@@ -320,7 +322,7 @@ object FlixStream {
             if (!response.isSuccessful) null
             else mapper.readValue(response.text, Map::class.java) as? Map<String, Any?>
         } catch (e: Exception) {
-            Log.d("FlixStream", "token failed: ${e.javaClass.simpleName}")
+            logFailure("token", e)
             null
         } ?: return null
         val masterUrl = decryptMasterUrl(data, tokenResponse)?.takeIf { it.startsWith("http") }
@@ -338,7 +340,7 @@ object FlixStream {
             )
             if (response.isSuccessful) response.text else null
         } catch (e: Exception) {
-            Log.d("FlixStream", "master fetch failed: ${e.javaClass.simpleName}")
+            logFailure("master fetch", e)
             null
         }
         val master = masterBody?.let { unwrapPlaylist(it, xorKey) } ?: return null

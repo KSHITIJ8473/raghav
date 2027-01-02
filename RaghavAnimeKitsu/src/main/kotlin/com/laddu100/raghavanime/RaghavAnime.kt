@@ -221,6 +221,7 @@ class RaghavAnime : MainAPI() {
                 dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                Log.d(TAG, "kitsu popup failed: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -267,7 +268,12 @@ class RaghavAnime : MainAPI() {
 
     suspend fun warmHome() {
         val row = mainPage.firstOrNull() ?: return
-        runCatching { HomeParallel.page(row.name, row.data, mainPage) { name, data -> fetchRow(name, data, 1) } }
+        try {
+            HomeParallel.page(row.name, row.data, mainPage) { name, data -> fetchRow(name, data, 1) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.d(TAG, "home warmup failed: ${e.javaClass.simpleName}")
+        }
     }
 
     private val kitsuListCache = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -507,7 +513,11 @@ class RaghavAnime : MainAPI() {
         val isDub = linkData.isDub
 
         if (RaghavAnimeFeatures.isEnabled("watch_time")) {
-            try { RaghavAnimeFeatures.recordWatchTime(linkData.kitsuId, title, null, 24 * 60 * 1000L) } catch (_: Exception) {}
+            try {
+                RaghavAnimeFeatures.recordWatchTime(linkData.kitsuId, title, null, 24 * 60 * 1000L)
+            } catch (e: Exception) {
+                Log.d(TAG, "watch time failed: ${e.javaClass.simpleName}")
+            }
         }
 
         val animeKey = linkData.kitsuId.toString()
@@ -656,6 +666,7 @@ class RaghavAnime : MainAPI() {
     }
 
     private suspend fun runBoundedSource(tag: String, task: suspend () -> Unit, pass: SourcePass) {
+        val logFailure = { msg: String -> Log.d(TAG, "$tag $msg") }
         val start = System.currentTimeMillis()
         val linksBefore = pass.links.size
         var failure: Throwable? = null
@@ -671,7 +682,7 @@ class RaghavAnime : MainAPI() {
             }
         }
         if (succeeded == null) {
-            Log.d(TAG, "$tag hit its per-source budget")
+            logFailure("hit its per-source budget")
             RaghavSourceStats.record(tag, false, System.currentTimeMillis() - start)
             return
         }
@@ -682,7 +693,7 @@ class RaghavAnime : MainAPI() {
 
         val elapsed = System.currentTimeMillis() - start
         if (pass.links.size > linksBefore || elapsed >= FAST_FAIL_RETRY_MS) {
-            Log.d(TAG, "$tag failed after ${elapsed}ms: ${failure?.javaClass?.simpleName}")
+            logFailure("failed after ${elapsed}ms: ${failure?.javaClass?.simpleName}")
             RaghavSourceStats.record(tag, false, elapsed)
             return
         }
@@ -700,7 +711,7 @@ class RaghavAnime : MainAPI() {
             }
         }
         if (retryOk != true) {
-            Log.d(TAG, "$tag retry failed: ${retryFailure?.javaClass?.simpleName}")
+            logFailure("retry failed: ${retryFailure?.javaClass?.simpleName}")
         }
         RaghavSourceStats.record(tag, retryOk == true, System.currentTimeMillis() - start)
     }
@@ -991,12 +1002,14 @@ class RaghavAnime : MainAPI() {
                         }
                     } catch (e: Throwable) {
                         if (e is CancellationException) throw e
+                        Log.d(TAG, "title fallback failed: ${e.javaClass.simpleName}")
                     }
                 }
                 found
             }
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
+            Log.d(TAG, "title search failed: ${e.javaClass.simpleName}")
             null
         }
     }

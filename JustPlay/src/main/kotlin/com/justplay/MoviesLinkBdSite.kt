@@ -244,6 +244,7 @@ internal object MoviesLinkBdSite {
             try {
                 cookies.putAll(res.cookies)
             } catch (e: Exception) {
+                Log.d(TAG, "cookie absorb failed: ${e.javaClass.simpleName}")
             }
         }
 
@@ -461,6 +462,7 @@ internal object MoviesLinkBdSite {
                 }
             )
         } catch (e: Exception) {
+            Log.d(TAG, "link emit failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -742,6 +744,7 @@ internal object MoviesLinkBdSite {
                 try {
                     subtitleCallback(SubtitleFile(lang, url))
                 } catch (e: Exception) {
+                    Log.d(TAG, "subtitle emit failed: ${e.javaClass.simpleName}")
                 }
             }
         }

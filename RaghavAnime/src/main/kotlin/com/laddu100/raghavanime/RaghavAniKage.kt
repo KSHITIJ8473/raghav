@@ -435,10 +435,14 @@ class RaghavAniKage : MainAPI() {
         serverId: String
     ): SourcesResponse? {
         val sourcesUrl = "${apiUrl()}/$slug/episodes/$epNum/sources?provider=$providerId&lang=$lang&server=$serverId"
+        val logFailure = { stage: String, e: Exception ->
+            Log.d("AniKage", "$stage failed: ${e.javaClass.simpleName}")
+        }
 
         val responseText = try {
             app.get(sourcesUrl, headers = apiHeaders, timeout = 10L).text
         } catch (e: Exception) {
+            logFailure("sources fetch", e)
             return null
         }
         var parsed = parseSourcesResponse(responseText) ?: return null
@@ -449,6 +453,7 @@ class RaghavAniKage : MainAPI() {
                 parseSourcesResponse(freshText)?.let { parsed = it }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                logFailure("stale refresh", e)
             }
         }
         return parsed

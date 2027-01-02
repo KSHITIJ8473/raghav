@@ -1,8 +1,6 @@
 package com.laddu100.raghavanime
 
-// runs the two tiny functions the embed page ships: _s stores a seed in a
-// global, _r mixes three buffers byte by byte, _c xors the two 32 byte
-// halves from the data section into the playlist key
+// interprets the embed page's wasm helpers that derive the playlist xor key
 object FlixWasm {
 
     private class Ins(val op: Int, val a: Int = 0)

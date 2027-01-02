@@ -294,6 +294,7 @@ class AniSugeProvider : MainAPI() {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            Log.d("AniSuge", "legacy servers failed: ${e.javaClass.simpleName}")
         }
 
         if (!malId.isNullOrBlank() && !timestamp.isNullOrBlank()) {
@@ -303,6 +304,7 @@ class AniSugeProvider : MainAPI() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                Log.d("AniSuge", "mapper sources failed: ${e.javaClass.simpleName}")
             }
         }
 
@@ -380,6 +382,7 @@ class AniSugeProvider : MainAPI() {
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                    Log.d("AniSuge", "legacy server resolve failed: ${e.javaClass.simpleName}")
                 }
                 loadedSingle
             }
@@ -398,6 +401,9 @@ class AniSugeProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val providers = AniSugeMapper.fetchProviders(malId, slug, timestamp) ?: return false
+        val logFailure = { stage: String, e: Exception ->
+            Log.d("AniSuge", "$stage failed: ${e.javaClass.simpleName}")
+        }
 
         var anyLoaded = false
         for ((providerKey, subDub) in providers) {
@@ -421,7 +427,7 @@ class AniSugeProvider : MainAPI() {
                     val serverInfoJson = parseJson<ServerInfoResponse>(serverInfoText)
                     embedUrl = serverInfoJson.result?.url
                 } catch (e: Exception) {
-                    Log.d("AniSuge", "mapper server info failed: ${e.javaClass.simpleName}")
+                    logFailure("mapper server info", e)
                 }
                 if (embedUrl.isNullOrBlank()) embedUrl = streamUrl
 
@@ -431,6 +437,7 @@ class AniSugeProvider : MainAPI() {
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                    logFailure("embed resolve", e)
                 }
             }
 
@@ -455,6 +462,7 @@ class AniSugeProvider : MainAPI() {
                     anyLoaded = true
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                    logFailure("download resolve", e)
                 }
             }
         }
@@ -469,11 +477,15 @@ class AniSugeProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
+        val logFailure = { stage: String, e: Exception ->
+            Log.d("AniSuge", "$stage failed: ${e.javaClass.simpleName}")
+        }
         if (playerUrl.contains("plyr.php#")) {
             val b64 = playerUrl.substringAfter("#").substringBefore("#")
             val decodedUrl = try {
                 String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
             } catch (e: Exception) {
+                logFailure("base64 decode", e)
                 ""
             }
             if (decodedUrl.isNotBlank()) {
@@ -512,6 +524,7 @@ class AniSugeProvider : MainAPI() {
         val loaded = try {
             loadExtractor(playerUrl, "$baseUrl/", subtitleCallback, callback)
         } catch (e: Exception) {
+            logFailure("extractor", e)
             false
         }
         if (!loaded) {
@@ -556,6 +569,7 @@ class AniSugeProvider : MainAPI() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                logFailure("webview embed", e)
             }
         }
         return loaded

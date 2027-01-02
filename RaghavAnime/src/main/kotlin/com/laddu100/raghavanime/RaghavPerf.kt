@@ -53,7 +53,9 @@ object RaghavPerf {
     fun setUserConcurrency(value: Int) {
         try {
             setKey(USER_CONCURRENCY_KEY, value.coerceIn(0, 40))
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.d("RaghavPerf", "save concurrency failed: ${e.javaClass.simpleName}")
+        }
     }
 
     fun userConcurrency(): Int? {
@@ -147,8 +149,7 @@ object RaghavSourceStats {
     @Volatile
     private var loaded = false
 
-    // writes are coalesced onto one background thread so a burst of
-    // completions does not rewrite the prefs file for every single source
+    // coalesce stats writes so a burst of completions does not rewrite prefs every time
     private val persistExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "raghavanime-stats").apply { isDaemon = true }
     }
@@ -215,8 +216,7 @@ object RaghavSourceStats {
             if (success) {
                 s.success++
                 s.totalMs += durationMs
-                // one good run clears old failures so a source is never
-                // parked at the back of the queue forever
+                // a good run clears old failures so a source is not stuck at the back
                 s.fail = 0
             } else {
                 s.fail++
@@ -232,8 +232,7 @@ object RaghavSourceStats {
         if (runs <= 0) return 0.0
         val successRate = s.success.toDouble() / runs
         val avgSec = if (s.success > 0) s.totalMs / s.success / 1000.0 else 0.0
-        // a slow but working source loses at most a fixed slice of score,
-        // keeping it ahead of sources that outright fail
+        // cap the time penalty so a slow working source still beats one that fails
         return successRate * 100.0 - avgSec.coerceAtMost(10.0)
     }
 }

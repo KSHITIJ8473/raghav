@@ -1,6 +1,7 @@
 package com.justplay
 
 import android.net.Uri
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.utils.*
 import kotlinx.coroutines.Dispatchers
@@ -148,7 +149,7 @@ internal object DrivePages {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlaySites", "drive page failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -266,14 +267,14 @@ internal object FourKhdHubSite {
                     emitLinks(hrefs, doc.title(), domain, subtitleCallback, callback)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlaySites", "4khdhub resolve failed: ${e.javaClass.simpleName}") }
     }
 }
 
 internal object Movies4uSite {
     private const val DEFAULT_DOMAIN = "https://new6.movies4u.garden"
     private const val DOMAIN_REGISTRY =
-        "https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json"
+        "https://raw.githubusercontent.com/KSHITIJ8473/plugin-domains/main/domains.json"
     private val driveHostRegex = Regex("mdrive\\.cloud|nexdrive\\.fit|mobilejsr\\.rest|mdisk")
 
     @Volatile
@@ -504,9 +505,9 @@ internal object Movies4uSite {
                             emitM4uLinks(href, label, res.episode, res.season, subtitleCallback, callback)
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (e: Exception) { Log.d("PlaySites", "movies4u link failed: ${e.javaClass.simpleName}") }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlaySites", "movies4u resolve failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -595,7 +596,7 @@ internal object TmfSite {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlaySites", "drive group failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -925,11 +926,11 @@ internal object MultimoviesSite {
                     async(Dispatchers.IO) {
                         try {
                             resolveServer(server, ids, isTv, season, episode, title, year, subCb, linkCb)
-                        } catch (_: Exception) {}
+                        } catch (e: Exception) { Log.d("PlaySites", "server resolve failed: ${e.javaClass.simpleName}") }
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlaySites", "post resolve failed: ${e.javaClass.simpleName}") }
     }
 
     private fun pickCard(cards: List<MmCard>, title: String, year: Int?): MmCard? {
@@ -972,6 +973,6 @@ internal object MultimoviesSite {
                 val href = episodeHref(domain, target.url, res.season, res.episode) ?: return
                 resolvePost(href, subtitleCallback, callback)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlaySites", "title resolve failed: ${e.javaClass.simpleName}") }
     }
 }

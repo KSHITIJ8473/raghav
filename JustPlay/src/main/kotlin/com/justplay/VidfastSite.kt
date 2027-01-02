@@ -9,6 +9,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -85,7 +86,8 @@ internal object VidfastSite {
                     resumed = true
                     try {
                         continuation.resume(result)
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.d("Vidfast", "continuation resume failed: ${e.javaClass.simpleName}")
                     }
                 }
 
@@ -107,7 +109,8 @@ internal object VidfastSite {
                     captured = true
                     try {
                         webView.destroy()
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.d("Vidfast", "webview destroy failed: ${e.javaClass.simpleName}")
                     }
                     finishOnce(url to headers)
                 }
@@ -139,7 +142,8 @@ internal object VidfastSite {
                     if (!captured) {
                         try {
                             webView.destroy()
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            Log.d("Vidfast", "webview destroy failed: ${e.javaClass.simpleName}")
                         }
                         finishOnce(null)
                     }
@@ -266,7 +270,8 @@ internal object VidfastSite {
                     com.lagradost.cloudstream3.newSubtitleFile(sub.display, sub.url) {}
                 )
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.d("Vidfast", "resolve failed: ${e.javaClass.simpleName}")
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.laddu100.raghavanime
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
@@ -43,6 +44,7 @@ class RaghavAniPM : MainAPI() {
             val res = app.get(url, headers = headers(referer), timeout = 15L)
             if (res.code == 200) res.text else null
         } catch (e: Exception) {
+            Log.d("AniPM", "get json failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -62,6 +64,7 @@ class RaghavAniPM : MainAPI() {
         return try {
             parseJson<JsonNode>(text)
         } catch (e: Exception) {
+            Log.d("AniPM", "bootstrap parse failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -73,6 +76,7 @@ class RaghavAniPM : MainAPI() {
         return try {
             parseJson<JsonNode>(text).path("embedUrl").asText("").ifBlank { null }
         } catch (e: Exception) {
+            Log.d("AniPM", "settlar session parse failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -84,6 +88,7 @@ class RaghavAniPM : MainAPI() {
         return try {
             parseJson<JsonNode>(text)
         } catch (e: Exception) {
+            Log.d("AniPM", "settlar resolve parse failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -105,6 +110,7 @@ class RaghavAniPM : MainAPI() {
             val items = try {
                 parseJson<JsonNode>(text).path("items")
             } catch (e: Exception) {
+                Log.d("AniPM", "search parse failed: ${e.javaClass.simpleName}")
                 null
             } ?: continue
             if (!items.isArray || items.size() == 0) continue
@@ -152,6 +158,9 @@ class RaghavAniPM : MainAPI() {
         val seenLinks = ConcurrentHashMap.newKeySet<String>()
         val seenSubUrls = ConcurrentHashMap.newKeySet<String>()
         val seenSubLabels = ConcurrentHashMap.newKeySet<String>()
+        val logFailure = { stage: String, e: Exception ->
+            Log.d("AniPM", "$stage failed: ${e.javaClass.simpleName}")
+        }
 
         coroutineScope {
             listOf(
@@ -162,6 +171,7 @@ class RaghavAniPM : MainAPI() {
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
+                        logFailure("settlar", e)
                     }
                 },
                 async {
@@ -171,6 +181,7 @@ class RaghavAniPM : MainAPI() {
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
+                        logFailure("backup", e)
                     }
                 },
                 async {
@@ -184,6 +195,7 @@ class RaghavAniPM : MainAPI() {
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
+                        logFailure("hardsub", e)
                     }
                 },
                 async {
@@ -196,6 +208,7 @@ class RaghavAniPM : MainAPI() {
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
+                        logFailure("beta server", e)
                     }
                 }
             ).awaitAll()
@@ -220,6 +233,7 @@ class RaghavAniPM : MainAPI() {
             })
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            Log.d("AniPM", "subtitle emit failed: ${e.javaClass.simpleName}")
         }
     }
 
@@ -301,6 +315,7 @@ class RaghavAniPM : MainAPI() {
         val packages = try {
             parseJson<JsonNode>(text)
         } catch (e: Exception) {
+            Log.d("AniPM", "hardsub packages parse failed: ${e.javaClass.simpleName}")
             null
         } ?: return false
         val field = if (channel == "dub") "dubhard" else "subhard"
@@ -318,10 +333,14 @@ class RaghavAniPM : MainAPI() {
         seenLinks: MutableSet<String>,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
+        val logFailure = { stage: String, e: Exception ->
+            Log.d("AniPM", "$stage failed: ${e.javaClass.simpleName}")
+        }
         val text = getJson("$mainUrl/api/anime/beta-server/$anilistId") ?: return false
         val info = try {
             parseJson<JsonNode>(text)
         } catch (e: Exception) {
+            logFailure("beta info parse", e)
             null
         } ?: return false
         if (!info.path("available").asBoolean(false)) return false
@@ -368,6 +387,7 @@ class RaghavAniPM : MainAPI() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                logFailure("beta stream", e)
             }
         }
         return false

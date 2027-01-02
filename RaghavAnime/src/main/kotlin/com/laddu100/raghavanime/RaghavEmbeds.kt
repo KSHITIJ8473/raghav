@@ -1,5 +1,6 @@
 package com.laddu100.raghavanime
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.app
@@ -25,6 +26,7 @@ object RaghavEmbeds {
     fun hostOf(url: String): String = try {
         URL(url).host
     } catch (e: Exception) {
+        Log.d("RaghavEmbeds", "host parse failed: ${e.javaClass.simpleName}")
         ""
     }
 
@@ -62,6 +64,7 @@ object RaghavEmbeds {
                 else -> resolveGeneric(embedUrl, referer, label, sourceTag, subtitleCallback, callback)
             }
         } catch (e: Exception) {
+            Log.d("RaghavEmbeds", "embed resolve failed: ${e.javaClass.simpleName}")
             false
         }
     }
@@ -166,6 +169,7 @@ object RaghavEmbeds {
         val loaded = try {
             loadExtractor(embedUrl, referer, subtitleCallback, callback)
         } catch (e: Exception) {
+            Log.d("RaghavEmbeds", "extractor load failed: ${e.javaClass.simpleName}")
             false
         }
         if (loaded) return true
@@ -190,6 +194,7 @@ object RaghavEmbeds {
                 timeout = 15L
             ).text
         } catch (e: Exception) {
+            Log.d("RaghavEmbeds", "embed html fetch failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -218,6 +223,7 @@ object RaghavEmbeds {
             )
             probe.code == 200 || probe.code == 206
         } catch (e: Exception) {
+            Log.d("RaghavEmbeds", "stream probe failed: ${e.javaClass.simpleName}")
             false
         }
     }
@@ -242,6 +248,7 @@ object RaghavEmbeds {
         val generated = try {
             M3u8Helper.generateM3u8(label, m3u8, referer, headers = headers)
         } catch (e: Exception) {
+            Log.d("RaghavEmbeds", "m3u8 generate failed: ${e.javaClass.simpleName}")
             emptyList()
         }
         if (generated.isNotEmpty()) {
@@ -269,6 +276,7 @@ object RaghavEmbeds {
             })
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            Log.d("RaghavEmbeds", "subtitle emit failed: ${e.javaClass.simpleName}")
         }
     }
 }

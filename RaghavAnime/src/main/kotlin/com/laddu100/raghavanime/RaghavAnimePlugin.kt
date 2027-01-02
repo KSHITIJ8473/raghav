@@ -15,7 +15,9 @@ class RaghavAnimePlugin : Plugin() {
         val api = RaghavAnime()
         registerMainAPI(api)
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            runCatching { api.warmHome() }
+            runCatching { api.warmHome() }.onFailure {
+                Log.d("RaghavAnimePlugin", "home warmup failed: ${it.javaClass.simpleName}")
+            }
         }
 
         registerExtractorAPI(MiruroMegaPlay())

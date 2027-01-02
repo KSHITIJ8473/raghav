@@ -2,6 +2,7 @@ package com.laddu100.raghavanime
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.JsonNode
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.network.WebViewResolver
 import com.lagradost.cloudstream3.utils.*
@@ -153,6 +154,7 @@ class RaghavTwoDHive : MainAPI() {
                     mapper.readTree(quickGet("$mainUrl/api/anime/summary?malId=$malId"))
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                    Log.d("TwoDHive", "summary fetch failed: ${e.javaClass.simpleName}")
                     null
                 }
             }
@@ -218,7 +220,10 @@ class RaghavTwoDHive : MainAPI() {
                             }
                         }
                     }
-                } catch (e: Exception) { if (e is CancellationException) throw e }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.d("TwoDHive", "episode props parse failed: ${e.javaClass.simpleName}")
+                }
             }
         }
 
@@ -275,6 +280,7 @@ class RaghavTwoDHive : MainAPI() {
             val hasDub = html.contains("data-id=") || html.contains("data-realid=")
             hasDub
         } catch (e: Exception) {
+            Log.d("TwoDHive", "dub probe failed: ${e.javaClass.simpleName}")
             false
         }
     }
@@ -316,6 +322,7 @@ class RaghavTwoDHive : MainAPI() {
             try {
                 resolveMegaPlay(malId, epNum, type, epUrl, subtitleCallback, callback)
             } catch (e: Exception) {
+                Log.d("TwoDHive", "megaplay resolve failed: ${e.javaClass.simpleName}")
                 false
             }
         })
@@ -324,6 +331,7 @@ class RaghavTwoDHive : MainAPI() {
             try {
                 resolveBabaStream(malId, epNum, type, epUrl, callback)
             } catch (e: Exception) {
+                Log.d("TwoDHive", "babastream resolve failed: ${e.javaClass.simpleName}")
                 false
             }
         })
@@ -487,6 +495,7 @@ class RaghavTwoDHive : MainAPI() {
                 false
             }
         } catch (e: Exception) {
+            Log.d("TwoDHive", "baba resolve failed: ${e.javaClass.simpleName}")
             false
         }
     }

@@ -42,8 +42,7 @@ object SourceCache {
                 cached.episodes[episode]?.let { return it }
                 if (cached.episodes.isEmpty()) return null
             }
-            // resolvers throw on timeouts and unreachable sites, so a null here
-            // means every alias search answered and the title is truly absent
+            // null means every alias answered, not that a resolver threw
             val match = resolve() ?: run {
                 store(k, Entry(emptyMap(), mutableSetOf(), System.currentTimeMillis()))
                 return null
@@ -70,8 +69,7 @@ object SourceCache {
         try {
             val cached = cache[k]
             if (cached != null && cached.fresh()) return
-            // an empty outcome is not stored: only a real load can tell a miss
-            // from a transient failure
+            // only store real hits; empty outcomes cannot distinguish miss from failure
             val episodes = resolve() ?: return
             store(k, Entry(episodes, mutableSetOf(), System.currentTimeMillis()))
         } finally {

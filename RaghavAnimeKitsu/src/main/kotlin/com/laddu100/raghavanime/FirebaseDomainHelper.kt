@@ -1,5 +1,6 @@
 package com.laddu100.raghavanime
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 
@@ -37,7 +38,8 @@ object FirebaseDomainHelper {
                 lastLoadTime = now
                 everLoadedSuccessfully = true
                 return
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.d("RaghavDomains", "domain fetch failed: ${e.javaClass.simpleName}")
             }
         }
         lastFailTime = now

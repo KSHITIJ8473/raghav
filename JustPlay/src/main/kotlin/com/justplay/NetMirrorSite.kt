@@ -1,6 +1,7 @@
 package com.justplay
 
 import android.net.Uri
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
@@ -154,7 +155,7 @@ internal object NetMirrorSite {
         try {
             CloudStreamApp.setKey(KEY_COOKIE, cookie)
             CloudStreamApp.setKey(KEY_COOKIE_AT, System.currentTimeMillis().toString())
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("NetMirror", "cookie save failed: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun solvedCookie(): String? {
@@ -204,7 +205,7 @@ internal object NetMirrorSite {
         var home: com.lagradost.nicehttp.NiceResponse? = null
         try {
             home = app.get("$b/mobile/home?app=1", headers = headers, timeout = 20L)
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("NetMirror", "home fetch failed: ${e.javaClass.simpleName}") }
         var addhash = home?.let { addhashOf(it) }.orEmpty()
         if (addhash.isEmpty()) {
             home = try {
@@ -225,7 +226,7 @@ internal object NetMirrorSite {
 
         try {
             app.get(adWarmUrl(home.text, addhash), timeout = 15L).close()
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("NetMirror", "ad warm failed: ${e.javaClass.simpleName}") }
 
         val form = FormBody.Builder().addEncoded("verify", addhash).build()
         repeat(7) {
@@ -397,7 +398,7 @@ internal object NetMirrorSite {
         cookieAt = 0L
         try {
             CloudStreamApp.setKey(KEY_COOKIE_AT, "0")
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("NetMirror", "cookie clear failed: ${e.javaClass.simpleName}") }
         val fresh = refreshCookie() ?: return false
         val freshHeaders = playlistHeaders(fresh, ott.code)
         val retry = fetchPlaylist(ott, id, title, freshHeaders, fresh) ?: return false
@@ -564,7 +565,7 @@ internal object NetMirrorSite {
                 async(Dispatchers.IO) {
                     try {
                         resolveOtt(cookie, ott, res, subtitleCallback, tracker)
-                    } catch (_: Exception) {}
+                    } catch (e: Exception) { Log.d("NetMirror", "catalog resolve failed: ${e.javaClass.simpleName}") }
                 }
             }
         }
@@ -590,13 +591,13 @@ internal object NetMirrorSite {
                 val fresh = refreshCookie() ?: return
                 runCatalogs(fresh, res, subtitleCallback, callback)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("NetMirror", "catalog load failed: ${e.javaClass.simpleName}") }
     }
 
     suspend fun prefetch() {
         try {
             base()
             solvedCookie()
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("NetMirror", "prefetch failed: ${e.javaClass.simpleName}") }
     }
 }

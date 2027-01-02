@@ -252,6 +252,7 @@ internal object MovySite {
         }
 
         private suspend fun fetchPaced(): String? {
+            val logError = { msg: String -> Log.d("Movy", msg) }
             var failures = 0
             while (true) {
                 val paceWait = lastFetchAt + 1000L - System.currentTimeMillis()
@@ -268,7 +269,7 @@ internal object MovySite {
                     failures++
                     if (failures >= 3) {
                         nextAllowedAt = System.currentTimeMillis() + 3000L
-                        Log.d("Movy", "seed fetch: ${e.message}")
+                        logError("seed fetch: ${e.message}")
                         return null
                     }
                     delay(500L * failures)
@@ -297,14 +298,14 @@ internal object MovySite {
                         failures++
                         if (failures >= 4) {
                             nextAllowedAt = System.currentTimeMillis() + 8000L
-                            Log.d("Movy", "seed http ${res.code}")
+                            logError("seed http ${res.code}")
                             return null
                         }
                         delay(1000L shl (failures - 1))
                     }
                     else -> {
                         nextAllowedAt = System.currentTimeMillis() + 3000L
-                        Log.d("Movy", "seed http ${res.code}")
+                        logError("seed http ${res.code}")
                         return null
                     }
                 }

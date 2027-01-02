@@ -2,6 +2,7 @@ package com.laddu100.raghavanime
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.nicehttp.RequestBodyTypes
@@ -204,6 +205,7 @@ suspend fun anilistQuery(query: String, variables: Map<String, Any?>): String {
         }
     } catch (e: Exception) {
         if (e is CancellationException) throw e
+        Log.d("AniList", "query failed: ${e.javaClass.simpleName}")
     }
 
     anilistCache[cacheKey]?.let { (cached, _) -> return cached }

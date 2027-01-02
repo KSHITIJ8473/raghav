@@ -1,5 +1,6 @@
 package com.laddu100.raghavanime
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.app
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,8 +13,7 @@ object TmdbArtwork {
 
     private val cache = ConcurrentHashMap<String, String>()
 
-    // ani.zip only carries the tmdb id, the actual clear logo lives on
-    // the tmdb images endpoint keyed by movie/tv
+    // ani.zip carries only the tmdb id, the logo comes from the tmdb images endpoint
     suspend fun clearLogo(tmdbId: Int?, isMovie: Boolean): String? {
         if (tmdbId == null || tmdbId <= 0) return null
         val key = "${if (isMovie) "movie" else "tv"}/$tmdbId"
@@ -25,12 +25,12 @@ object TmdbArtwork {
 
     private suspend fun fetch(key: String): String? = try {
         pickLogo(JSONObject(app.get("$API/$key/images?api_key=$KEY").text).optJSONArray("logos"))
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        Log.d("TmdbArtwork", "logo fetch failed: ${e.javaClass.simpleName}")
         null
     }
 
-    // english png is what the title cards on the source sites use, svg only
-    // as a last resort since the app image loader cannot render it
+    // prefer the english png, svg cannot be rendered by the app image loader
     private fun pickLogo(logos: JSONArray?): String? {
         if (logos == null || logos.length() == 0) return null
         fun urlOf(logo: JSONObject) = "https://image.tmdb.org/t/p/w500" + logo.optString("file_path")

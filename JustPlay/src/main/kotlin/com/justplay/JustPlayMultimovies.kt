@@ -1,5 +1,6 @@
 package com.justplay
 
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -642,7 +643,7 @@ internal object MmCineverse {
         for (server in ordered) {
             try {
                 any = resolveMirror(server, labelPrefix, callback) || any
-            } catch (_: Exception) {}
+            } catch (e: Exception) { Log.d("Multimovies", "mirror resolve failed: ${e.javaClass.simpleName}") }
         }
         return any
     }
@@ -1084,7 +1085,7 @@ internal object MmGdMirror {
             for (mirror in mirrors) {
                 try {
                     any = dispatchMirror(mirror, "$labelPrefix $fileLabel", callback) || any
-                } catch (_: Exception) {}
+                } catch (e: Exception) { Log.d("Multimovies", "mirror dispatch failed: ${e.javaClass.simpleName}") }
             }
         }
         return any
@@ -1114,7 +1115,7 @@ internal object MmGdMirror {
         for (mirror in mirrors) {
             try {
                 any = dispatchMirror(mirror, "$labelPrefix $sid", callback) || any
-            } catch (_: Exception) {}
+            } catch (e: Exception) { Log.d("Multimovies", "mirror dispatch failed: ${e.javaClass.simpleName}") }
         }
         return any
     }
@@ -1238,7 +1239,7 @@ internal object MmVidout {
                             }
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (e: Exception) { Log.d("Multimovies", "subtitle parse failed: ${e.javaClass.simpleName}") }
             }
         } else if (season != null) {
             val body = MmNet.get("$RAW/hls/tv/$tmdbId/S$season.json", referer = "https://vidout.pages.dev/")
@@ -1383,7 +1384,7 @@ internal object MmVidrift {
                     if (!subs.isNullOrBlank()) {
                         try {
                             addSubs(JSONObject(subs).optJSONArray("tracks"), subtitleCallback)
-                        } catch (_: Exception) {}
+                        } catch (e: Exception) { Log.d("Multimovies", "subtitle parse failed: ${e.javaClass.simpleName}") }
                     }
                 }
             }

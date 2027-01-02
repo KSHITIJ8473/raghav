@@ -1,6 +1,7 @@
 package com.justplay
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
@@ -342,6 +343,6 @@ internal object HiCineSite {
                     }
                 }.awaitAll()
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("HiCine", "resolve failed: ${e.javaClass.simpleName}") }
     }
 }

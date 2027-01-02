@@ -35,7 +35,7 @@ internal const val PLAY_UA =
 internal fun NiceResponse.close() {
     try {
         okhttpResponse.close()
-    } catch (_: Exception) {}
+    } catch (e: Exception) { Log.d("PlayNet", "response close failed: ${e.javaClass.simpleName}") }
 }
 
 internal object PlayNet {
@@ -57,7 +57,7 @@ internal object PlayNet {
         repeat(attempts) { i ->
             try {
                 block()?.let { return it }
-            } catch (_: Exception) {}
+            } catch (e: Exception) { Log.d("PlayNet", "retry attempt failed: ${e.javaClass.simpleName}") }
             if (i < attempts - 1) delay(gapMs)
         }
         return null
@@ -646,7 +646,7 @@ internal object PlayNet {
                 val res = app.get(url, headers = h, timeout = 8L)
                 code = res.code
                 res.close()
-            } catch (_: Exception) {}
+            } catch (e: Exception) { Log.d("PlayNet", "serve probe failed: ${e.javaClass.simpleName}") }
             val refused = code != null && code in refusedCodes
             if (!refused && code != null && code in 200..399) {
                 if (verifiedUrls.size > 600) verifiedUrls.clear()
@@ -814,7 +814,7 @@ internal object PlayNet {
                 collected.add(link)
             }
             emitChecked(site, label, quality, collected, callback)
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayNet", "site extractor failed: ${e.javaClass.simpleName}") }
     }
 
     fun extractorFor(url: String): ExtractorApi? {
@@ -856,7 +856,7 @@ internal object PlayNet {
             val collected = mutableListOf<ExtractorLink>()
             api.getUrl(url, referer, subtitleCallback) { collected.add(it) }
             emitChecked(site, label, quality, collected, callback)
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayNet", "own extractor failed: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun emitChecked(

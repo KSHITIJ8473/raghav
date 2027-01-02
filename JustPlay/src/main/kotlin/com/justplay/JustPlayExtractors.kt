@@ -2,6 +2,7 @@ package com.justplay
 
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.base64Decode
@@ -209,7 +210,7 @@ class PlayHubCloud : ExtractorApi() {
                     if (PlayNet.extractorFor(href) == null) {
                         try {
                             loadExtractor(href, referer, subtitleCallback, callback)
-                        } catch (_: Exception) {}
+                        } catch (e: Exception) { Log.d("PlayExtract", "extractor load failed: ${e.javaClass.simpleName}") }
                     }
                     return false
                 }
@@ -233,6 +234,9 @@ class PlayHubCloud : ExtractorApi() {
             subtitleCallback: (SubtitleFile) -> Unit,
             callback: (ExtractorLink) -> Unit
         ): Boolean {
+            val logFailure = { stage: String, e: Exception ->
+                Log.d("PlayExtract", "$stage failed: ${e.javaClass.simpleName}")
+            }
             val header = doc.selectFirst("div.card-header")?.text().orEmpty()
             val size = doc.selectFirst("i#size")?.text().orEmpty().substringBefore("|").trim()
             if (Regex("(?i)\\.(zip|rar|7z)\\s*$").containsMatchIn(header.trim())) return false
@@ -250,7 +254,7 @@ class PlayHubCloud : ExtractorApi() {
                     val genUrl = PlayNet.absolute(generate, base)
                     val genDoc = app.get(genUrl, headers = PlayNet.headers(pageUrl), timeout = 20L).document
                     collectButtons(genDoc, PlayNet.getBaseUrl(genUrl), buttons)
-                } catch (_: Exception) {}
+                } catch (e: Exception) { logFailure("hub generator load", e) }
             }
             collectButtons(doc, base, buttons)
             if (buttons.isEmpty() && pageUrl.contains("/video/")) {
@@ -260,7 +264,7 @@ class PlayHubCloud : ExtractorApi() {
                         val innerUrl = PlayNet.absolute(inner, base)
                         val innerDoc = app.get(innerUrl, headers = PlayNet.headers(base), timeout = 20L).document
                         collectButtons(innerDoc, PlayNet.getBaseUrl(innerUrl), buttons)
-                    } catch (_: Exception) {}
+                    } catch (e: Exception) { logFailure("hub inner load", e) }
                 }
             }
             if (buttons.isEmpty()) return false
@@ -275,7 +279,7 @@ class PlayHubCloud : ExtractorApi() {
                                 if (emitServer(button, html, fileName, labelExtras, quality, base, subtitleCallback, callback)) {
                                     emitted.incrementAndGet()
                                 }
-                            } catch (_: Exception) {}
+                            } catch (e: Exception) { logFailure("hub server emit", e) }
                         }
                     }
                 }
@@ -330,7 +334,7 @@ class PlayInstantCloud : ExtractorApi() {
                     this.quality = PlayNet.getIndexQuality(url)
                 }
             )
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "instant cloud failed: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun downloadLink(url: String, headers: Map<String, String>): String? {
@@ -406,7 +410,7 @@ class PlayVCloud : ExtractorApi() {
                     }
                 )
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "vcloud failed: ${e.javaClass.simpleName}") }
     }
 
     private fun extractVCloudLink(doc: Document): String? {
@@ -473,7 +477,7 @@ class PlayVegaDrive : ExtractorApi() {
             if (telegram != null && telegram.contains("tgfiles")) {
                 callback(newExtractorLink(name, "V-Drive Telegram", telegram, ExtractorLinkType.VIDEO))
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "vegadrive failed: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun providerLink(base: String, token: String, provider: String): String? {
@@ -544,7 +548,7 @@ class PlayFilePress : ExtractorApi() {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "filepress failed: ${e.javaClass.simpleName}") }
     }
 
     private fun isArchiveName(name: String): Boolean =
@@ -773,12 +777,12 @@ class PlayHblinks : ExtractorApi() {
                 if (own != null) {
                     try {
                         own.getUrl(href, url, subtitleCallback, callback)
-                    } catch (_: Exception) {}
+                    } catch (e: Exception) { Log.d("PlayExtract", "hblinks extractor failed: ${e.javaClass.simpleName}") }
                 } else {
                     loadExtractor(href, url, subtitleCallback, callback)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "hblinks failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -807,10 +811,10 @@ class PlayHubdrive : ExtractorApi() {
                 if (href.contains("hubcloud")) {
                     try {
                         PlayHubCloud().getUrl(href, url, subtitleCallback, callback)
-                    } catch (_: Exception) {}
+                    } catch (e: Exception) { Log.d("PlayExtract", "hubdrive hubcloud failed: ${e.javaClass.simpleName}") }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "hubdrive failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -877,7 +881,7 @@ class PlayGofile : ExtractorApi() {
                     }
                 )
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "gofile failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -995,7 +999,7 @@ open class PlayGDFlix : ExtractorApi() {
                                 val direct = PlayNet.unwrapLocalUrlParam(target)
                                 emit(direct, "10Gbps")
                             }
-                        } catch (_: Exception) {}
+                        } catch (e: Exception) { Log.d("PlayExtract", "gdflix target failed: ${e.javaClass.simpleName}") }
                     }
                     text.contains("DIRECT DL", true) || text.contains("DIRECT SERVER", true) -> {
                         if (PlayNet.isTransferIt(abs)) {
@@ -1018,7 +1022,7 @@ open class PlayGDFlix : ExtractorApi() {
                         PlayGofile().getUrl(abs, res.url, subtitleCallback, callback)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "gdflix emit failed: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun fastCloud(
@@ -1096,7 +1100,7 @@ open class PlayGDFlix : ExtractorApi() {
                 val final = Regex("""(?i)\.zip(?=\?|$)""").replace(raw, "")
                 if (PlayNet.servesMedia(final, pageHeaders)) emit(final)
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "gdflix fastcloud failed: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun driveBot(
@@ -1137,7 +1141,7 @@ open class PlayGDFlix : ExtractorApi() {
                     ) { this.quality = quality }
                 )
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "gdflix drivebot failed: ${e.javaClass.simpleName}") }
     }
 }
 
@@ -1294,7 +1298,7 @@ internal object PlayNxsha {
                         ?: sub.language?.takeIf { it.isNotBlank() } ?: "English"
                     subtitleCallback(newSubtitleFile(name, uri) {})
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) { Log.d("PlayExtract", "nxsub subtitle failed: ${e.javaClass.simpleName}") }
             any
         } catch (_: Exception) {
             false
@@ -1395,7 +1399,7 @@ internal object PlayVidout {
                     this.headers = mapOf("Referer" to REFERER)
                 })
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "cdn subtitles failed: ${e.javaClass.simpleName}") }
     }
 
     private suspend fun loadGithubSubtitles(
@@ -1415,6 +1419,6 @@ internal object PlayVidout {
             for (m in Regex(""""([a-z]{2})"\s*:\s*"(https?[^"]+)"""").findAll(body)) {
                 subtitleCallback(newSubtitleFile(m.groupValues[1].uppercase(), PlayNet.deEsc(m.groupValues[2])) {})
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) { Log.d("PlayExtract", "github subtitles failed: ${e.javaClass.simpleName}") }
     }
 }

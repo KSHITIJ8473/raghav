@@ -22,7 +22,7 @@ internal object HdHub4uSite {
     private const val TAG = "HDHub4u"
     private const val DEFAULT_DOMAIN = "https://new17.hdhub4u.cl"
     private const val DOMAIN_REGISTRY =
-        "https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json"
+        "https://raw.githubusercontent.com/KSHITIJ8473/plugin-domains/main/domains.json"
 
     @Volatile
     private var registryDomain: String? = null
@@ -36,7 +36,7 @@ internal object HdHub4uSite {
             registryCheckedAt = now
             registryDomain = try {
                 val text = app.get(DOMAIN_REGISTRY, timeout = 10L).text
-                JSONObject(text).optString("HDHUB4u").takeIf { it.startsWith("http") }
+                JSONObject(text).optString("hdhub4u").takeIf { it.startsWith("http") }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Log.d(TAG, "registry: ${e.message}")

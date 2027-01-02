@@ -3,6 +3,7 @@ package com.laddu100.raghavanime
 import android.util.Base64
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorApi
@@ -30,11 +31,13 @@ object AniSugeMapper {
                 timeout = 15L
             ).text
         } catch (e: Exception) {
+            Log.d("AniSuge", "mapper fetch failed: ${e.javaClass.simpleName}")
             return null
         }
         val root = try {
             json.readTree(text)
         } catch (e: Exception) {
+            Log.d("AniSuge", "mapper parse failed: ${e.javaClass.simpleName}")
             return null
         }
         if (!root.isObject) return null
@@ -87,6 +90,7 @@ object PaheDownloadResolver {
                 timeout = 15L
             ).text
         } catch (e: Exception) {
+            Log.d("AniSuge", "kwik page failed: ${e.javaClass.simpleName}")
             return null
         }
 
@@ -100,6 +104,7 @@ object PaheDownloadResolver {
             val loc = res.headers["location"]
             if (loc != null && loc.startsWith("http")) loc else null
         } catch (e: Exception) {
+            Log.d("AniSuge", "kwik redirect failed: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -144,6 +149,7 @@ class KwikExtractor : ExtractorApi() {
                 timeout = 20L
             )
         } catch (e: Exception) {
+            Log.d("AniSuge", "kwik fetch failed: ${e.javaClass.simpleName}")
             return null
         }
         val html = page.text
@@ -152,6 +158,7 @@ class KwikExtractor : ExtractorApi() {
             val packed = Jsoup.parse(html).selectFirst("script:containsData(function(p,a,c,k,e,d))")?.data()
             packed?.let { getAndUnpack(it) }
         } catch (e: Exception) {
+            Log.d("AniSuge", "kwik unpack failed: ${e.javaClass.simpleName}")
             null
         }
 
@@ -195,6 +202,7 @@ class KwikExtractor : ExtractorApi() {
                 if (code == 302) location = res.headers["location"] ?: ""
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                Log.d("AniSuge", "redirect request failed: ${e.javaClass.simpleName}")
             }
             tries++
         }

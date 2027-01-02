@@ -3,8 +3,10 @@ package com.justplay
 import android.animation.ObjectAnimator
 import android.app.Dialog
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -12,7 +14,9 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -30,8 +34,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SwitchCompat
+import com.lagradost.api.Log
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.MainActivity
+import com.lagradost.cloudstream3.ui.settings.Globals
 
 object JustPlaySettings {
 
@@ -58,6 +64,112 @@ object JustPlaySettings {
         setColor(color)
         cornerRadius = dp(ctx, radiusDp).toFloat()
         if (strokeDp > 0) setStroke(dp(ctx, strokeDp), strokeColor)
+    }
+
+    private fun isTv(ctx: Context): Boolean = try {
+        Globals.isLayout(Globals.TV or Globals.EMULATOR)
+    } catch (e: Throwable) {
+        Log.d("JustPlaySettings", "layout check failed: ${e.javaClass.simpleName}")
+        (ctx.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+            Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    private fun makeFocusableOnTv(view: View, tv: Boolean) {
+        if (!tv) return
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
+    }
+
+    private fun focusBackground(normal: Drawable, focused: Drawable): StateListDrawable =
+        StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(), normal)
+        }
+
+    private fun rowFocusBackground(ctx: Context, radiusDp: Int): StateListDrawable =
+        focusBackground(
+            shape(SURFACE, radiusDp, ctx, 1, BORDER),
+            shape(SURFACE_2, radiusDp, ctx, 2, ACCENT_HI)
+        )
+
+    private fun darkButtonFocusBackground(ctx: Context, radiusDp: Int): StateListDrawable =
+        focusBackground(
+            shape(SURFACE_2, radiusDp, ctx, 1, BORDER_HI),
+            shape(0xFF3A3A40.toInt(), radiusDp, ctx, 2, ACCENT_HI)
+        )
+
+    private fun accentGradient(
+        ctx: Context, radiusDp: Int, colors: IntArray, strokeColor: Int
+    ): GradientDrawable = GradientDrawable().apply {
+        orientation = GradientDrawable.Orientation.LEFT_RIGHT
+        this.colors = colors
+        cornerRadius = dp(ctx, radiusDp).toFloat()
+        if (strokeColor != 0) setStroke(dp(ctx, 2), strokeColor)
+    }
+
+    private fun accentButtonFocusBackground(ctx: Context, radiusDp: Int): StateListDrawable =
+        focusBackground(
+            accentGradient(ctx, radiusDp, intArrayOf(ACCENT_HI, ACCENT_DEEP), 0),
+            accentGradient(
+                ctx, radiusDp,
+                intArrayOf(0xFF66B0FF.toInt(), 0xFF1E82FF.toInt()), Color.WHITE
+            )
+        )
+
+    private fun lightButtonFocusBackground(ctx: Context, radiusDp: Int): StateListDrawable {
+        fun gradient(strokeColor: Int): GradientDrawable = GradientDrawable().apply {
+            orientation = GradientDrawable.Orientation.LEFT_RIGHT
+            colors = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD9D9DE.toInt())
+            cornerRadius = dp(ctx, radiusDp).toFloat()
+            if (strokeColor != 0) setStroke(dp(ctx, 2), strokeColor)
+        }
+        return focusBackground(gradient(0), gradient(ACCENT_HI))
+    }
+
+    private fun cellFocusBackground(ctx: Context): StateListDrawable =
+        focusBackground(
+            shape(Color.TRANSPARENT, 10, ctx),
+            shape(0x330A84FF.toInt(), 10, ctx, 2, ACCENT_HI)
+        )
+
+    private fun findFirstFocusable(view: View): View? {
+        if (view.visibility != View.VISIBLE || !view.isEnabled) return null
+        if (view.isFocusable) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findFirstFocusable(view.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun AlertDialog.applyTvFocus(tv: Boolean, focusNegative: Boolean) {
+        if (!tv) return
+        val buttons: List<Button?> = listOf(
+            getButton(DialogInterface.BUTTON_POSITIVE),
+            getButton(DialogInterface.BUTTON_NEGATIVE),
+            getButton(DialogInterface.BUTTON_NEUTRAL)
+        )
+        buttons.filterNotNull().forEach { button ->
+            makeFocusableOnTv(button, true)
+            val normalColor = button.currentTextColor
+            button.setOnFocusChangeListener { view, hasFocus ->
+                (view as TextView).setTextColor(if (hasFocus) ACCENT_HI else normalColor)
+                view.animate().scaleX(if (hasFocus) 1.06f else 1f)
+                    .scaleY(if (hasFocus) 1.06f else 1f).setDuration(120).start()
+            }
+        }
+        val preferred = getButton(
+            if (focusNegative) DialogInterface.BUTTON_NEGATIVE
+            else DialogInterface.BUTTON_POSITIVE
+        )
+        val fallback = getButton(
+            if (focusNegative) DialogInterface.BUTTON_POSITIVE
+            else DialogInterface.BUTTON_NEGATIVE
+        )
+        (preferred ?: fallback)?.let { button ->
+            button.post { button.requestFocus() }
+        }
     }
 
     private fun themedSwitch(ctx: Context): SwitchCompat = SwitchCompat(ctx).apply {
@@ -171,12 +283,15 @@ object JustPlaySettings {
         sub: String,
         onClick: () -> Unit
     ): LinearLayout {
+        val tv = isTv(ctx)
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = shape(SURFACE, 18, ctx, 1, BORDER)
+            background = if (tv) rowFocusBackground(ctx, 18)
+            else shape(SURFACE, 18, ctx, 1, BORDER)
             setPadding(dp(ctx, 16), dp(ctx, 18), dp(ctx, 16), dp(ctx, 18))
             isClickable = true
+            makeFocusableOnTv(this, tv)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -267,10 +382,12 @@ object JustPlaySettings {
         initial: Boolean,
         onChange: (Boolean) -> Unit
     ): Pair<LinearLayout, SwitchCompat> {
+        val tv = isTv(ctx)
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = shape(SURFACE, 16, ctx, 1, BORDER)
+            background = if (tv) rowFocusBackground(ctx, 16)
+            else shape(SURFACE, 16, ctx, 1, BORDER)
             setPadding(dp(ctx, 16), dp(ctx, 15), dp(ctx, 16), dp(ctx, 15))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -296,6 +413,12 @@ object JustPlaySettings {
         sw.setOnCheckedChangeListener { _: CompoundButton, v: Boolean -> onChange(v) }
         row.addView(sw)
         row.setOnClickListener { sw.toggle() }
+        if (tv) {
+            makeFocusableOnTv(row, true)
+            sw.isFocusable = false
+            sw.isFocusableInTouchMode = false
+            sw.isClickable = false
+        }
         return row to sw
     }
 
@@ -319,8 +442,11 @@ object JustPlaySettings {
     private fun subWindow(
         ctx: Context,
         title: String,
+        onDismiss: (() -> Unit)? = null,
+        initialFocus: (() -> View?)? = null,
         body: (LinearLayout) -> Unit
     ) {
+        val tv = isTv(ctx)
         val dlg = Dialog(ctx).apply { requestWindowFeature(Window.FEATURE_NO_TITLE) }
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -350,8 +476,17 @@ object JustPlaySettings {
 
         val close = Button(ctx).apply {
             text = "CLOSE"; textSize = 13f; letterSpacing = 0.18f
-            setTextColor(BG); background = shape(TEXT, 14, ctx)
+            setTextColor(BG)
+            background = if (tv) {
+                focusBackground(
+                    shape(TEXT, 14, ctx),
+                    shape(0xFFE8E8ED.toInt(), 14, ctx, 2, ACCENT_HI)
+                )
+            } else {
+                shape(TEXT, 14, ctx)
+            }
             isAllCaps = false; setTypeface(typeface, Typeface.BOLD)
+            makeFocusableOnTv(this, tv)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52)
             ).apply { topMargin = dp(ctx, 16) }
@@ -364,27 +499,40 @@ object JustPlaySettings {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         )
         dlg.window?.setBackgroundDrawable(shape(BG, 0, ctx))
-        dlg.setOnShowListener {
-            listOf(header, sub, close).forEachIndexed { i, v -> stagger(v, i, 40L) }
-            for (i in 0 until bodyRoot.childCount) {
-                stagger(bodyRoot.getChildAt(i), i + 1, 45L)
+        if (tv) {
+            dlg.setOnShowListener {
+                val target = initialFocus?.invoke()?.takeIf { it.isFocusable }
+                    ?: findFirstFocusable(bodyRoot)
+                    ?: close
+                target.post { if (!target.requestFocus()) close.requestFocus() }
+            }
+        } else {
+            dlg.setOnShowListener {
+                listOf(header, sub, close).forEachIndexed { i, v -> stagger(v, i, 40L) }
+                for (i in 0 until bodyRoot.childCount) {
+                    stagger(bodyRoot.getChildAt(i), i + 1, 45L)
+                }
             }
         }
+        if (onDismiss != null) dlg.setOnDismissListener { onDismiss() }
         dlg.show()
     }
 
     private fun saveAndRestartButton(ctx: Context, onSave: () -> Unit): Button =
         Button(ctx).apply {
+            val tv = isTv(ctx)
             text = "SAVE & RESTART"; textSize = 15f
             setTextColor(Color.WHITE); setTypeface(typeface, Typeface.BOLD)
             letterSpacing = 0.03f
             stateListAnimator = null
             isAllCaps = false
-            background = GradientDrawable().apply {
+            background = if (tv) accentButtonFocusBackground(ctx, 16)
+            else GradientDrawable().apply {
                 orientation = GradientDrawable.Orientation.LEFT_RIGHT
                 colors = intArrayOf(ACCENT_HI, ACCENT_DEEP)
                 cornerRadius = dp(ctx, 16).toFloat()
             }
+            makeFocusableOnTv(this, tv)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(ctx, 12) }
@@ -393,16 +541,20 @@ object JustPlaySettings {
         }
 
     private fun confirmRestart(ctx: Context, message: String) {
-        AlertDialog.Builder(ctx)
+        val dialog = AlertDialog.Builder(ctx)
             .setTitle("Restart Required")
             .setMessage(message)
             .setPositiveButton("Restart") { _, _ -> restartApp(ctx) }
             .setNegativeButton("Later") { _, _ ->
                 try {
                     MainActivity.reloadHomeEvent.invoke(true)
-                } catch (_: Throwable) {}
+                } catch (e: Throwable) {
+                    Log.d("JustPlaySettings", "home reload failed: ${e.javaClass.simpleName}")
+                }
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.applyTvFocus(isTv(ctx), focusNegative = true)
     }
 
     fun show(context: Context) {
@@ -413,6 +565,7 @@ object JustPlaySettings {
             if (p is android.app.Activity) { ctx = p; break }
             p = p.baseContext
         }
+        val tv = isTv(ctx)
 
         val dlg = Dialog(ctx).apply { requestWindowFeature(Window.FEATURE_NO_TITLE) }
         val root = LinearLayout(ctx).apply {
@@ -499,12 +652,17 @@ object JustPlaySettings {
         val close = Button(ctx).apply {
             text = "CLOSE"; textSize = 13f; letterSpacing = 0.18f
             setTextColor(BG)
-            background = GradientDrawable().apply {
-                orientation = GradientDrawable.Orientation.LEFT_RIGHT
-                colors = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD9D9DE.toInt())
-                cornerRadius = dp(ctx, 14).toFloat()
+            background = if (tv) {
+                lightButtonFocusBackground(ctx, 14)
+            } else {
+                GradientDrawable().apply {
+                    orientation = GradientDrawable.Orientation.LEFT_RIGHT
+                    colors = intArrayOf(0xFFFFFFFF.toInt(), 0xFFD9D9DE.toInt())
+                    cornerRadius = dp(ctx, 14).toFloat()
+                }
             }
             isAllCaps = false; setTypeface(typeface, Typeface.BOLD)
+            makeFocusableOnTv(this, tv)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52)
             ).apply { topMargin = dp(ctx, 24) }
@@ -512,15 +670,17 @@ object JustPlaySettings {
         }
         root.addView(close)
 
-        hero.alpha = 0f; hero.translationY = 28f
-        hero.scaleX = 0.94f; hero.scaleY = 0.94f
-        section.alpha = 0f; section.translationX = 70f
-        sitesRow.alpha = 0f; sitesRow.translationX = 70f
-        manageRow.alpha = 0f; manageRow.translationX = 70f
-        perfRow.alpha = 0f; perfRow.translationX = 70f
-        liveRow.alpha = 0f; liveRow.translationX = 70f
-        homepageRow.alpha = 0f; homepageRow.translationX = 70f
-        close.alpha = 0f
+        if (!tv) {
+            hero.alpha = 0f; hero.translationY = 28f
+            hero.scaleX = 0.94f; hero.scaleY = 0.94f
+            section.alpha = 0f; section.translationX = 70f
+            sitesRow.alpha = 0f; sitesRow.translationX = 70f
+            manageRow.alpha = 0f; manageRow.translationX = 70f
+            perfRow.alpha = 0f; perfRow.translationX = 70f
+            liveRow.alpha = 0f; liveRow.translationX = 70f
+            homepageRow.alpha = 0f; homepageRow.translationX = 70f
+            close.alpha = 0f
+        }
 
         dlg.setContentView(root)
         dlg.window?.setLayout(
@@ -528,17 +688,23 @@ object JustPlaySettings {
         )
         dlg.window?.setBackgroundDrawable(shape(BG, 0, ctx))
 
-        dlg.setOnShowListener {
-            hero.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                .setDuration(460).setInterpolator(DecelerateInterpolator()).start()
-            slideIn(section, 0)
-            slideIn(sitesRow, 1)
-            slideIn(manageRow, 2)
-            slideIn(perfRow, 3)
-            slideIn(liveRow, 4)
-            slideIn(homepageRow, 5)
-            close.animate().alpha(1f).setStartDelay(320).setDuration(350)
-                .setInterpolator(DecelerateInterpolator()).start()
+        if (tv) {
+            dlg.setOnShowListener {
+                sitesRow.post { if (!sitesRow.requestFocus()) close.requestFocus() }
+            }
+        } else {
+            dlg.setOnShowListener {
+                hero.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setDuration(460).setInterpolator(DecelerateInterpolator()).start()
+                slideIn(section, 0)
+                slideIn(sitesRow, 1)
+                slideIn(manageRow, 2)
+                slideIn(perfRow, 3)
+                slideIn(liveRow, 4)
+                slideIn(homepageRow, 5)
+                close.animate().alpha(1f).setStartDelay(320).setDuration(350)
+                    .setInterpolator(DecelerateInterpolator()).start()
+            }
         }
         dlg.show()
     }
@@ -569,7 +735,9 @@ object JustPlaySettings {
                             "JUSTPLAY_SITE_${site.id}",
                             switches[site.id]?.isChecked ?: true
                         )
-                    } catch (_: Exception) {}
+                    } catch (e: Exception) {
+                        Log.d("JustPlaySettings", "site save failed ${site.id}: ${e.javaClass.simpleName}")
+                    }
                 }
                 confirmRestart(ctx, "Sources saved. Restart CloudStream now to apply them?")
             })
@@ -707,12 +875,15 @@ object JustPlaySettings {
 
             fun stepButton(label: String, onClick: () -> Unit): Button =
                 Button(ctx).apply {
+                    val tv = isTv(ctx)
                     text = label; textSize = 15f
                     setTextColor(TEXT)
-                    background = shape(SURFACE_2, 16, ctx, 1, BORDER_HI)
+                    background = if (tv) darkButtonFocusBackground(ctx, 16)
+                    else shape(SURFACE_2, 16, ctx, 1, BORDER_HI)
                     isAllCaps = false; setTypeface(typeface, Typeface.BOLD)
                     setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
                     minHeight = 0; minWidth = 0
+                    makeFocusableOnTv(this, tv)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { leftMargin = dp(ctx, 8) }
@@ -735,16 +906,19 @@ object JustPlaySettings {
             body.addView(stepRow)
 
             body.addView(Button(ctx).apply {
+                val tv = isTv(ctx)
                 text = "SAVE"; textSize = 15f
                 setTextColor(Color.WHITE); setTypeface(typeface, Typeface.BOLD)
                 letterSpacing = 0.03f
                 stateListAnimator = null
                 isAllCaps = false
-                background = GradientDrawable().apply {
+                background = if (tv) accentButtonFocusBackground(ctx, 16)
+                else GradientDrawable().apply {
                     orientation = GradientDrawable.Orientation.LEFT_RIGHT
                     colors = intArrayOf(ACCENT_HI, ACCENT_DEEP)
                     cornerRadius = dp(ctx, 16).toFloat()
                 }
+                makeFocusableOnTv(this, tv)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(ctx, 12) }
@@ -764,6 +938,7 @@ object JustPlaySettings {
     }
 
     private fun openLiveSports(ctx: Context) {
+        val tv = isTv(ctx)
         subWindow(ctx, "LIVE SPORTS") { body ->
             body.addView(labelBlock(ctx, "Live sports",
                 "Live matches on the JustPlay home page"))
@@ -787,14 +962,25 @@ object JustPlaySettings {
             fun renderChips() {
                 listOf(false to bottomChip, true to topChip).forEach { (isTop, chip) ->
                     val active = isTop == onTop
+                    val focused = tv && chip.isFocused
                     chip.text = if (isTop) "DISPLAY AT TOP" else "DISPLAY AT BOTTOM"
                     chip.gravity = Gravity.CENTER
                     chip.textSize = 11f
                     chip.letterSpacing = 0.12f
                     chip.setTypeface(chip.typeface, Typeface.BOLD)
-                    chip.setTextColor(if (active) Color.WHITE else SUBTEXT)
-                    chip.background = if (active) shape(ACCENT_SOFT, 12, ctx, 1, ACCENT_HI)
-                    else shape(SURFACE_2, 12, ctx, 1, BORDER)
+                    chip.setTextColor(
+                        when {
+                            active -> Color.WHITE
+                            focused -> TEXT
+                            else -> SUBTEXT
+                        }
+                    )
+                    chip.background = when {
+                        active && focused -> shape(0x990A84FF.toInt(), 12, ctx, 2, Color.WHITE)
+                        active -> shape(ACCENT_SOFT, 12, ctx, 1, ACCENT_HI)
+                        focused -> shape(0xFF3A3A40.toInt(), 12, ctx, 2, ACCENT_HI)
+                        else -> shape(SURFACE_2, 12, ctx, 1, BORDER)
+                    }
                     chip.setPadding(dp(ctx, 10), dp(ctx, 13), dp(ctx, 10), dp(ctx, 13))
                 }
             }
@@ -806,6 +992,12 @@ object JustPlaySettings {
             topChip.setOnClickListener {
                 onTop = true; renderChips()
                 topChip.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+            if (tv) {
+                listOf(bottomChip, topChip).forEach { chip ->
+                    makeFocusableOnTv(chip, true)
+                    chip.setOnFocusChangeListener { _, _ -> renderChips() }
+                }
             }
             renderChips()
 
@@ -832,7 +1024,9 @@ object JustPlaySettings {
     }
 
     private fun openHomepage(ctx: Context) {
-        subWindow(ctx, "HOMEPAGE") { body ->
+        val tv = isTv(ctx)
+        var firstCardTarget: View? = null
+        subWindow(ctx, "HOMEPAGE", initialFocus = { firstCardTarget }) { body ->
             body.addView(labelBlock(ctx, "Home page rows",
                 "Turn rows on or off and move them up and down, live sports keeps its own section"))
 
@@ -854,8 +1048,9 @@ object JustPlaySettings {
                 summary.text = "${order.size - hidden.size} of ${order.size} rows shown"
             }
 
-            fun rebuild(focusId: String? = null) {
+            fun rebuild(focusId: String? = null, preferredStep: Int = 0) {
                 list.removeAllViews()
+                firstCardTarget = null
                 order.forEachIndexed { index, id ->
                     val row = JustPlay.homeRows.first { it.id == id }
                     val card = homepageRowCard(
@@ -864,7 +1059,7 @@ object JustPlaySettings {
                             val target = index + step
                             if (target in order.indices) {
                                 order[index] = order[target].also { order[target] = order[index] }
-                                rebuild(id)
+                                rebuild(id, step)
                             }
                         },
                         onToggle = { on ->
@@ -872,10 +1067,22 @@ object JustPlaySettings {
                             refreshSummary()
                         }
                     )
-                    list.addView(card)
+                    list.addView(card.root)
+                    if (index == 0) firstCardTarget = card.toggle
                     if (id == focusId) {
-                        card.isFocusable = true
-                        card.requestFocus()
+                        if (tv) {
+                            val focus = when {
+                                preferredStep < 0 && card.up.isFocusable -> card.up
+                                preferredStep > 0 && card.down.isFocusable -> card.down
+                                card.up.isFocusable -> card.up
+                                card.down.isFocusable -> card.down
+                                else -> card.toggle
+                            }
+                            focus.post { focus.requestFocus() }
+                        } else {
+                            card.root.isFocusable = true
+                            card.root.requestFocus()
+                        }
                     }
                 }
                 refreshSummary()
@@ -902,6 +1109,13 @@ object JustPlaySettings {
         }
     }
 
+    private class HomepageCard(
+        val root: LinearLayout,
+        val up: TextView,
+        val down: TextView,
+        val toggle: View
+    )
+
     private fun homepageRowCard(
         ctx: Context,
         row: HomeRow,
@@ -910,7 +1124,8 @@ object JustPlaySettings {
         visible: Boolean,
         onMove: (Int) -> Unit,
         onToggle: (Boolean) -> Unit
-    ): LinearLayout {
+    ): HomepageCard {
+        val tv = isTv(ctx)
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -959,6 +1174,10 @@ object JustPlaySettings {
                 setTypeface(typeface, Typeface.BOLD)
                 isClickable = enabled
                 isFocusable = enabled
+                if (tv) {
+                    makeFocusableOnTv(this, enabled)
+                    background = cellFocusBackground(ctx)
+                }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     onMove(step)
@@ -968,14 +1187,16 @@ object JustPlaySettings {
             orientation = LinearLayout.VERTICAL
             background = shape(SURFACE_2, 11, ctx, 1, BORDER_HI)
         }
+        val upCell = moveCell("↑", index > 0, -1)
         moveGroup.addView(
-            moveCell("↑", index > 0, -1),
+            upCell,
             LinearLayout.LayoutParams(dp(ctx, 34), dp(ctx, 27))
         )
         moveGroup.addView(View(ctx).apply { background = shape(BORDER, 0, ctx) },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 1)))
+        val downCell = moveCell("↓", index < total - 1, 1)
         moveGroup.addView(
-            moveCell("↓", index < total - 1, 1),
+            downCell,
             LinearLayout.LayoutParams(dp(ctx, 34), dp(ctx, 27))
         )
         card.addView(moveGroup)
@@ -986,11 +1207,34 @@ object JustPlaySettings {
             paint(on)
             onToggle(on)
         }
-        card.addView(sw, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = dp(ctx, 10) })
+        val toggleTarget: View
+        if (tv) {
+            sw.isFocusable = false
+            sw.isFocusableInTouchMode = false
+            sw.isClickable = false
+            val wrap = FrameLayout(ctx).apply {
+                background = cellFocusBackground(ctx)
+                setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6))
+                setOnClickListener { sw.toggle() }
+                makeFocusableOnTv(this, true)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = dp(ctx, 4) }
+            }
+            wrap.addView(sw, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            ))
+            card.addView(wrap)
+            toggleTarget = wrap
+        } else {
+            card.addView(sw, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dp(ctx, 10) })
+            toggleTarget = sw
+        }
 
-        return card
+        return HomepageCard(card, upCell, downCell, toggleTarget)
     }
 
     private fun actionRow(
@@ -1022,12 +1266,15 @@ object JustPlaySettings {
         }
         row.addView(col)
         row.addView(Button(ctx).apply {
+            val tv = isTv(ctx)
             text = btnText; textSize = 12f
             setTextColor(ACCENT_HI)
-            background = shape(SURFACE_2, 16, ctx, 1, BORDER_HI)
+            background = if (tv) darkButtonFocusBackground(ctx, 16)
+            else shape(SURFACE_2, 16, ctx, 1, BORDER_HI)
             isAllCaps = false; setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8))
             minHeight = 0; minWidth = 0
+            makeFocusableOnTv(this, tv)
             setOnClickListener { onClick() }
         })
         return row
@@ -1044,6 +1291,8 @@ object JustPlaySettings {
                 context.startActivity(restartIntent)
                 Runtime.getRuntime().exit(0)
             }
-        } catch (_: Throwable) {}
+        } catch (e: Throwable) {
+            Log.d("JustPlaySettings", "restart failed: ${e.javaClass.simpleName}")
+        }
     }
 }

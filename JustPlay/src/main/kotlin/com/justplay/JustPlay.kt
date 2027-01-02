@@ -88,8 +88,14 @@ class JustPlay : MainAPI() {
             } catch (e: Exception) { Log.d("JustPlay", "client widen failed: ${e.javaClass.simpleName}") }
         }
 
+        fun autoEnableNewSites(): Boolean = try {
+            CloudStreamApp.getKey<Boolean>("JUSTPLAY_AUTO_NEW_SITES") ?: true
+        } catch (_: Exception) {
+            true
+        }
+
         fun siteEnabled(id: String): Boolean = try {
-            CloudStreamApp.getKey<Boolean>("JUSTPLAY_SITE_$id") ?: true
+            CloudStreamApp.getKey<Boolean>("JUSTPLAY_SITE_$id") ?: autoEnableNewSites()
         } catch (_: Exception) {
             true
         }

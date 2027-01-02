@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -141,6 +142,70 @@ object JustPlaySettings {
             }
         }
         return null
+    }
+
+    private fun TvScrollView(ctx: Context): ScrollView = ScrollView(ctx).apply {
+        descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        isFocusableInTouchMode = false
+        setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val focused = findFocus()
+                if (focused == null || focused == this) {
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (canScrollVertically(-1)) {
+                                smoothScrollBy(0, -height / 2)
+                                true
+                            } else false
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (canScrollVertically(1)) {
+                                smoothScrollBy(0, height / 2)
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                } else false
+            } else false
+        }
+        setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                val target = findFirstFocusable(this)
+                target?.post { target.requestFocus() }
+            }
+        }
+    }
+
+    private fun View.clickOnCenterKey(tv: Boolean) {
+        if (!tv) return
+        setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == KeyEvent.KEYCODE_ENTER ||
+                keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+            ) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (isEnabled) {
+                            animate().scaleX(0.97f).scaleY(0.97f).setDuration(90).start()
+                        }
+                        true
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        animate().scaleX(1f).scaleY(1f).setDuration(130).start()
+                        if (isEnabled) performClick()
+                        true
+                    }
+                    else -> true
+                }
+            } else false
+        }
+    }
+
+    private fun View.keepFocusInView() {
+        setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) requestRectangleOnScreen(android.graphics.Rect(0, 0, width, height))
+        }
     }
 
     private fun AlertDialog.applyTvFocus(tv: Boolean, focusNegative: Boolean) {
@@ -355,6 +420,8 @@ object JustPlaySettings {
             }
         }
         row.setOnClickListener { onClick() }
+        row.clickOnCenterKey(tv)
+        row.keepFocusInView()
         return row
     }
 
@@ -418,6 +485,8 @@ object JustPlaySettings {
             sw.isFocusable = false
             sw.isFocusableInTouchMode = false
             sw.isClickable = false
+            row.clickOnCenterKey(true)
+            row.keepFocusInView()
         }
         return row to sw
     }
@@ -466,7 +535,7 @@ object JustPlaySettings {
         }
         root.addView(sub)
 
-        val scroll = ScrollView(ctx)
+        val scroll = if (tv) TvScrollView(ctx) else ScrollView(ctx)
         val bodyRoot = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(bodyRoot)
         root.addView(scroll, LinearLayout.LayoutParams(
@@ -491,6 +560,8 @@ object JustPlaySettings {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52)
             ).apply { topMargin = dp(ctx, 16) }
             setOnClickListener { dlg.dismiss() }
+            clickOnCenterKey(tv)
+            keepFocusInView()
         }
         root.addView(close)
 
@@ -538,6 +609,8 @@ object JustPlaySettings {
             ).apply { topMargin = dp(ctx, 12) }
             setPadding(0, dp(ctx, 15), 0, dp(ctx, 15))
             setOnClickListener { onSave() }
+            clickOnCenterKey(tv)
+            keepFocusInView()
         }
 
     private fun confirmRestart(ctx: Context, message: String) {
@@ -667,6 +740,8 @@ object JustPlaySettings {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52)
             ).apply { topMargin = dp(ctx, 24) }
             setOnClickListener { dlg.dismiss() }
+            clickOnCenterKey(tv)
+            keepFocusInView()
         }
         root.addView(close)
 
@@ -714,6 +789,14 @@ object JustPlaySettings {
             body.addView(labelBlock(ctx, "Source sites",
                 "Toggle the sites JustPlay pulls links from"))
 
+            var autoNewSites = JustPlay.autoEnableNewSites()
+            val (autoRow, _) = toggleRow(
+                ctx, "Automatically enable new sites",
+                "New sites added in updates start enabled when this is on",
+                autoNewSites
+            ) { autoNewSites = it }
+            body.addView(autoRow)
+
             val switches = HashMap<String, SwitchCompat>()
             JustPlay.sites.forEach { site ->
                 val (row, sw) = toggleRow(ctx, site.label, site.sub,
@@ -729,6 +812,11 @@ object JustPlaySettings {
             })
 
             body.addView(saveAndRestartButton(ctx) {
+                try {
+                    CloudStreamApp.setKey("JUSTPLAY_AUTO_NEW_SITES", autoNewSites)
+                } catch (e: Exception) {
+                    Log.d("JustPlaySettings", "auto new sites save failed: ${e.javaClass.simpleName}")
+                }
                 JustPlay.sites.forEach { site ->
                     try {
                         CloudStreamApp.setKey(
@@ -888,6 +976,8 @@ object JustPlaySettings {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { leftMargin = dp(ctx, 8) }
                     setOnClickListener { onClick() }
+                    clickOnCenterKey(tv)
+                    keepFocusInView()
                 }
 
             stepRow.addView(stepButton("-") {
@@ -927,6 +1017,8 @@ object JustPlaySettings {
                     JustPlay.setConcurrency(value)
                     Toast.makeText(ctx, "Concurrency saved", Toast.LENGTH_SHORT).show()
                 }
+                clickOnCenterKey(tv)
+                keepFocusInView()
             })
 
             body.addView(TextView(ctx).apply {
@@ -997,6 +1089,8 @@ object JustPlaySettings {
                 listOf(bottomChip, topChip).forEach { chip ->
                     makeFocusableOnTv(chip, true)
                     chip.setOnFocusChangeListener { _, _ -> renderChips() }
+                    chip.clickOnCenterKey(true)
+                    chip.keepFocusInView()
                 }
             }
             renderChips()
@@ -1182,6 +1276,7 @@ object JustPlaySettings {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     onMove(step)
                 }
+                clickOnCenterKey(tv)
             }
         val moveGroup = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -1216,6 +1311,7 @@ object JustPlaySettings {
                 background = cellFocusBackground(ctx)
                 setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6))
                 setOnClickListener { sw.toggle() }
+                clickOnCenterKey(true)
                 makeFocusableOnTv(this, true)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1276,6 +1372,8 @@ object JustPlaySettings {
             minHeight = 0; minWidth = 0
             makeFocusableOnTv(this, tv)
             setOnClickListener { onClick() }
+            clickOnCenterKey(tv)
+            keepFocusInView()
         })
         return row
     }
